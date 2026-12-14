@@ -98,9 +98,14 @@ class LiveSpeaker(private val audio: AudioManager) {
     @Volatile private var callMode = false
     private val levels = java.util.ArrayDeque<Pair<Long, Float>>()
 
+    /** Zadanie na wątku dźwięku; po zakończeniu rozmowy (wątek zamknięty) – pomijane. */
+    private fun post(block: () -> Unit) {
+        runCatching { thread.execute(block) }
+    }
+
     fun beginConversation() {
         callMode = true
-        thread.execute {
+        post {
             try {
                 audio.mode = AudioManager.MODE_IN_COMMUNICATION
                 if (Build.VERSION.SDK_INT >= 31) {
@@ -118,9 +123,12 @@ class LiveSpeaker(private val audio: AudioManager) {
 
     fun endConversation() {
         stop()
-        if (!callMode) return
+        if (!callMode) {
+            thread.shutdown()
+            return
+        }
         callMode = false
-        thread.execute {
+        post {
             try {
                 if (Build.VERSION.SDK_INT >= 31) {
                     audio.clearCommunicationDevice()
@@ -133,12 +141,13 @@ class LiveSpeaker(private val audio: AudioManager) {
                 DiagLog.w(TAG, "Wyjście z trybu rozmowy", e)
             }
         }
+        thread.shutdown() // wątek kończy się po wykonaniu zaległych zadań – głośnik jest jednorazowy
     }
 
     fun play(sound: ByteArray) {
         val gen = generation
-        thread.execute {
-            if (gen != generation) return@execute // przerwano, zanim to doszło
+        post {
+            if (gen != generation) return@post // przerwano, zanim to doszło
             val t = track ?: newTrack()
             val s = ByteBuffer.wrap(sound).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             val piece = rate / 20
@@ -198,7 +207,7 @@ class LiveSpeaker(private val audio: AudioManager) {
     /** Natychmiast milknie i wyrzuca to, co czekało w kolejce. */
     fun stop() {
         generation++
-        thread.execute {
+        post {
             val t = track
             track = null
             t?.run { runCatching { pause(); flush() }; release() }

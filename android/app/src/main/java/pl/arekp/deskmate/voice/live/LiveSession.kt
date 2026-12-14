@@ -69,11 +69,7 @@ class LiveSession(
 
     private val speaker = LiveSpeaker(audioManager)
     private val mic = LiveMicrophone()
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    private val client get() = sharedClient
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var ready = false
@@ -303,6 +299,14 @@ class LiveSession(
 
     companion object {
         private const val TAG = "Live"
+        /** Jeden klient na całą aplikację (wątki OkHttp nie mnożą się z każdą rozmową). */
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .build()
+        }
         const val CONNECT_TIMEOUT_MS = 8_000L
         /** Tyle ciszy (nikt nie mówi, robot też nie) kończy rozmowę. */
         const val IDLE_END_MS = 12_000L
