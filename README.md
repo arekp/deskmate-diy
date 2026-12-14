@@ -76,6 +76,9 @@ Kolejne wersje instalują się jako aktualizacja (wspólny klucz podpisu testowe
 4. **Zainstaluj aplikację** – gotowy APK (sekcja wyżej) albo zbuduj sam: katalog `android/` w Android Studio (opcjonalnie klucz w `local.properties`, wzór: `local.properties.example`).
 5. **Postaw telefon na robocie** i popatrz na niego 🙂
 
+## pokrewne projektu 
+# https://www.instructables.com/AI-Desk-Robot-From-an-Old-Phone/?utm_source=newsletter&utm_medium=email
+
 ## Licencja
 
 MIT – patrz [LICENSE](LICENSE).
