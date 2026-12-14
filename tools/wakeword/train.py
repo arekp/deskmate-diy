@@ -41,6 +41,9 @@ VOICES = {
     "en_alan": ("en/en_GB/alan/medium/en_GB-alan-medium", "en"),
 }
 OWW_RELEASE = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
+# Prawdziwa mowa (angielska, CC BY 4.0) jako negatywy i do pomiaru fałszywych alarmów na godzinę
+LIBRISPEECH = "https://www.openslr.org/resources/12/dev-clean.tar.gz"
+TARGET_FA_PER_HOUR = 0.5
 
 POSITIVE = {
     "pl": ["Deskmejt", "Desk mejt", "Deskmejt!", "Deskmejt?", "Deskmejt.", "Hej, deskmejt", "Hej deskmejt!", "Deskmejcie"],
@@ -217,10 +220,11 @@ def load_recordings(folder):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", action="store_true")
+    ap.add_argument("--small", action="store_true", help="mało danych, ale pełny przebieg (test lokalny)")
     ap.add_argument("--procs", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()
     rng = random.Random(1234)
-    n_pos, n_neg, n_conf = (200, 300, 100) if args.fast else (3000, 5000, 1500)
+    n_pos, n_neg, n_conf = (200, 300, 100) if (args.fast or args.small) else (5000, 5000, 1500)
 
     voices = get_voices()
     names = list(voices)
@@ -258,9 +262,9 @@ def main():
             continue
         # zdanie kończy się gdziekolwiek w oknie albo za nim (urwane w połowie)
         neg.append(finish(place(w, rng, -len(w) // 2, CLIP // 2), rng))
-    for w in pos_words[: len(pos_words) // 3]:
-        # ucięte „Desk…” – bez końcówki słowa
-        cut = w[: int(len(w) * rng.uniform(0.3, 0.6))]
+    for w in pos_words[: len(pos_words) // 4]:
+        # ucięte „Desk…” – tylko początek słowa (dłuższe kawałki brzmią już jak całe imię)
+        cut = w[: int(len(w) * rng.uniform(0.2, 0.42))]
         neg.append(finish(place(cut, rng, 800, 6000), rng))
     for _ in range(len(neg) // 6):
         neg.append(finish(np.zeros(CLIP, dtype=np.float32) + 1e-3, rng))
@@ -280,40 +284,134 @@ def main():
         e = np.concatenate(out)
         return e[:, -16:, :].reshape(len(clips), -1).astype(np.float32)
 
-    log("odciski dźwięku…")
-    Xp, Xn = embed(pos), embed(neg)
-    X = np.concatenate([Xp, Xn])
-    y = np.concatenate([np.ones(len(Xp)), np.zeros(len(Xn))])
+    def stream(audio, seg=SR * 10):
+        """Ciągły dźwięk → ciągi odcisków (po 10 s), jak w telefonie: co 80 ms nowy odcisk."""
+        pieces = [audio[i:i + seg] for i in range(0, len(audio) - seg + 1, seg)]
+        out = []
+        for k in range(0, len(pieces), 64):
+            out.extend(feats.embed_clips(np.stack(pieces[k:k + 64]), batch_size=32, ncpu=args.procs))
+        return out  # lista tablic (n, 96)
 
-    # 5. klasyfikator
+    def windows(seq):
+        n = seq.shape[0] - 15
+        return np.stack([seq[i:i + 16].reshape(-1) for i in range(max(0, n))]) if n > 0 else np.zeros((0, 1536), np.float32)
+
+    log("odciski dźwięku (synteza)…")
+    Xp, Xn = embed(pos), embed(neg)
+
+    # Prawdziwa mowa: 75% do treningu (negatywy), 25% do pomiaru fałszywych alarmów na godzinę
+    real_train, real_eval, real_hours = [], [], 0.0
+    if not args.fast:
+        try:
+            import soundfile as sf
+            import tarfile
+
+            tgz = download(LIBRISPEECH, os.path.join(CACHE, "dev-clean.tar.gz"))
+            speakers = {}
+            with tarfile.open(tgz) as tar:
+                for m in tar:
+                    if m.name.endswith(".flac"):
+                        spk = m.name.split("/")[-3]
+                        data, sr = sf.read(tar.extractfile(m), dtype="int16")
+                        if sr == SR:
+                            speakers.setdefault(spk, []).append(data)
+            spk_ids = sorted(speakers)
+            rng.shuffle(spk_ids)
+            cut_at = int(len(spk_ids) * 0.75)
+            tr_audio = np.concatenate([a for s in spk_ids[:cut_at] for a in speakers[s]])
+            ev_audio = np.concatenate([a for s in spk_ids[cut_at:] for a in speakers[s]])
+            real_hours = len(ev_audio) / SR / 3600
+            log(f"LibriSpeech: trening {len(tr_audio) / SR / 3600:.1f} h, pomiar {real_hours:.1f} h")
+            real_train = stream(tr_audio)
+            real_eval = stream(ev_audio)
+        except Exception as e:
+            log(f"LibriSpeech niedostępny ({e}) – tylko negatywy syntetyczne")
+
+    Wtr_all = np.concatenate([windows(s) for s in real_train]) if real_train else np.zeros((0, 1536), np.float32)
+    nrng = np.random.default_rng(3)
+    Wtr = Wtr_all[nrng.choice(len(Wtr_all), min(len(Wtr_all), 40000), replace=False)] if len(Wtr_all) else Wtr_all
+
+    # Pozytywne w strumieniu: słowo kończy się w środku 3,2 s – sprawdzamy jak w telefonie, okno po oknie
+    pos_stream = []
+    for w in pos_words[-max(300, len(pos_words) // 10):]:
+        if len(w) > 2000:
+            pos_stream.append(finish(place(w, rng, SR, SR + 3200, length=int(SR * 3.2)), rng))
+    pos_stream_seqs = list(feats.embed_clips(np.stack(pos_stream), batch_size=64, ncpu=args.procs))
+
+    # 5. klasyfikator (+ dobór trudnych przykładów z prawdziwej mowy)
     from sklearn.model_selection import train_test_split
     from sklearn.neural_network import MLPClassifier
     from sklearn.preprocessing import StandardScaler
 
+    X = np.concatenate([Xp, Xn, Wtr])
+    y = np.concatenate([np.ones(len(Xp)), np.zeros(len(Xn) + len(Wtr))])
     Xtr, Xva, ytr, yva = train_test_split(X, y, test_size=0.2, random_state=7, stratify=y)
-    scaler = StandardScaler().fit(Xtr)
-    clf = MLPClassifier(hidden_layer_sizes=(64, 32), alpha=1e-3, batch_size=256, learning_rate_init=1e-3,
-                        max_iter=300, early_stopping=True, n_iter_no_change=15, random_state=7)
-    log("trening…")
-    clf.fit(scaler.transform(Xtr), ytr)
-    p = clf.predict_proba(scaler.transform(Xva))[:, 1]
-    pn, pp = p[yva == 0], p[yva == 1]
-    thr = float(min(0.95, max(0.5, np.quantile(pn, 0.998))))
-    recall = float(np.mean(pp >= thr))
+
+    def train(Xa, ya):
+        sc = StandardScaler().fit(Xa)
+        m = MLPClassifier(hidden_layer_sizes=(64, 32), alpha=1e-3, batch_size=256, learning_rate_init=1e-3,
+                          max_iter=300, early_stopping=True, n_iter_no_change=15, random_state=7)
+        m.fit(sc.transform(Xa), ya)
+        return sc, m
+
+    log(f"trening: {int(ytr.sum())} pozytywnych, {int((1 - ytr).sum())} negatywnych…")
+    scaler, clf = train(Xtr, ytr)
+    if len(Wtr_all):
+        s_all = clf.predict_proba(scaler.transform(Wtr_all))[:, 1]
+        hard = Wtr_all[np.argsort(s_all)[-8000:]]
+        log(f"trudne przykłady: {int(np.sum(s_all > 0.5))} okien prawdziwej mowy powyżej 0,5 – dokładam 8000 najgorszych")
+        Xtr = np.concatenate([Xtr, hard])
+        ytr = np.concatenate([ytr, np.zeros(len(hard))])
+        scaler, clf = train(Xtr, ytr)
+
+    def scores(seqs):
+        return [clf.predict_proba(scaler.transform(windows(s)))[:, 1] if s.shape[0] > 15 else np.zeros(0) for s in seqs]
+
+    def detections(sc, thr, k, cooldown=25):
+        n, run, block = 0, 0, -1
+        for i, v in enumerate(sc):
+            run = run + 1 if v >= thr else 0
+            if run >= k and i > block:
+                n += 1
+                run = 0
+                block = i + cooldown
+        return n
+
+    p_val = clf.predict_proba(scaler.transform(Xva))[:, 1]
+    pos_sc = scores(pos_stream_seqs)
+    eval_sc = scores(real_eval) if real_eval else []
+    best = None
+    for k in (1, 2, 3):
+        for thr in np.round(np.arange(0.30, 0.996, 0.01), 3):
+            recall = float(np.mean([detections(s, thr, k) > 0 for s in pos_sc]))
+            if eval_sc:
+                fa = sum(detections(s, thr, k) for s in eval_sc) / max(real_hours, 1e-6)
+                ok = fa <= TARGET_FA_PER_HOUR
+            else:
+                fa = float("nan")
+                ok = float(np.mean(p_val[yva == 0] >= thr)) <= 0.002
+            # najlepsza skuteczność; przy remisie (±0,5 pkt) – wyższy próg i więcej ramek (mniej fałszywych alarmów)
+            key = (round(recall * 200), float(thr) * (1 + 0.01 * k))
+            if ok and (best is None or key > best[4]):
+                best = (float(thr), k, recall, fa, key)
+    if best is None:
+        best = (0.99, 3, float(np.mean([detections(s, 0.99, 3) > 0 for s in pos_sc])), float("nan"), None)
+    thr, min_frames, recall, fa_hour, _ = best
+    pn = p_val[yva == 0]
     far = float(np.mean(pn >= thr))
-    log(f"próg {thr:.3f}: wykrywa {recall:.1%}, fałszywe alarmy {far:.3%} okien")
+    log(f"próg {thr:.2f}, ramek {min_frames}: wykrywa {recall:.1%}, fałszywe alarmy {fa_hour:.2f}/h prawdziwej mowy")
 
     # 6. eksport
     os.makedirs(ASSETS, exist_ok=True)
     layers = []
     for k, (w, b) in enumerate(zip(clf.coefs_, clf.intercepts_)):
         last = k == len(clf.coefs_) - 1
-        layers.append({"w": np.round(w, 6).tolist(), "b": np.round(b, 6).tolist(), "act": "none" if last else "relu"})
+        layers.append({"w": np.round(w, 5).tolist(), "b": np.round(b, 5).tolist(), "act": "none" if last else "relu"})
     sample = Xva[np.argmax(yva == 1)]
     model = {
         "name": "deskmate",
         "threshold": round(thr, 4),
-        "min_frames": 2 if recall > 0.9 else 1,
+        "min_frames": int(min_frames),
         "mean": np.round(scaler.mean_, 6).tolist(),
         "scale": np.round(scaler.scale_, 6).tolist(),
         "layers": layers,
@@ -325,6 +423,8 @@ def main():
             "trained": time.strftime("%Y-%m-%d"),
             "positives": int(len(Xp)), "negatives": int(len(Xn)),
             "recall": round(recall, 4), "false_alarm_rate": round(far, 5),
+            "false_alarms_per_hour": None if fa_hour != fa_hour else round(fa_hour, 3),
+            "real_speech_eval_hours": round(real_hours, 2),
             "voices": names, "openwakeword": openwakeword.__version__ if hasattr(openwakeword, "__version__") else "",
         },
     }
@@ -342,16 +442,18 @@ def main():
         f.write(f"""# Raport treningu słowa budzącego
 
 - Data: {time.strftime("%Y-%m-%d %H:%M")}
-- Głosy: {", ".join(names)}
-- Okna treningowe: {len(Xp)} pozytywnych, {len(Xn)} negatywnych (20% odłożone do sprawdzenia)
-- Próg: **{thr:.3f}**, kolejnych ramek: {model["min_frames"]}
-- Odłożone pozytywne wykryte: **{recall:.1%}**
-- Odłożone negatywne z fałszywym alarmem: **{far:.3%}** okien (okno = 80 ms kroku; ~{far * 45000:.0f} na godzinę ciągłej mowy, przed wymogiem kolejnych ramek)
+- Głosy syntezy: {", ".join(names)}
+- Okna treningowe: {len(Xp)} pozytywnych, {len(Xn)} negatywnych syntetycznych, {len(Wtr)} z prawdziwej mowy (+ trudne przykłady)
+- Próg: **{thr:.2f}**, kolejnych ramek po 80 ms: **{min_frames}**
+- Pozytywne w strumieniu (odłożone, syntetyczne głosy): wykryte **{recall:.1%}**
+- Fałszywe alarmy na prawdziwej mowie (LibriSpeech, {real_hours:.1f} h, mówcy spoza treningu): **{fa_hour:.2f} na godzinę** (cel ≤ {TARGET_FA_PER_HOUR})
+- Odłożone okna negatywne powyżej progu: {far:.3%}
 - Rozmiar: deskmate.json {os.path.getsize(os.path.join(ASSETS, "deskmate.json")) // 1024} KB
 
 Model jest trenowany na syntetycznych głosach. Prawdziwy test to robot na biurku: jeśli budzi się sam
 – podnieś `threshold` w `deskmate.json`; jeśli Cię nie słyszy – obniż go albo dodaj nagrania do `nagrania/`.
 """)
+
     log("gotowe")
 
 
