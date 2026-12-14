@@ -1,6 +1,9 @@
 #pragma once
-// Płynny ruch "głowy": kolejka klatek kluczowych + wygładzanie (easing)
-// + mikro-ruchy w spoczynku, żeby robot wyglądał na żywego.
+// Płynny ruch "głowy":
+//  - patrzenie (komenda L, śledzenie twarzy): sprężyna – co 20 ms pokonuje część odległości
+//    (FOLLOW_EASING), z limitem prędkości; po dłuższym bezruchu rusza miękko,
+//  - gesty: kolejka klatek kluczowych z wygładzaniem (easing),
+//  - mikro-ruchy w spoczynku, żeby robot wyglądał na żywego.
 
 #include <Arduino.h>
 #include <ESP32Servo.h>
@@ -21,7 +24,8 @@ class Motion {
   void begin();
   void update();  // wywoływać jak najczęściej w loop()
 
-  // Natychmiast przerywa bieżący gest i płynnie patrzy w dany punkt.
+  // Przerywa bieżący gest i płynnie patrzy w dany punkt. ms = mniej więcej czas dojścia:
+  // wyznacza limit prędkości (krótki = szybki obrót za twarzą, długi = spokojne rozglądanie).
   void lookAt(float pan, float tilt, uint16_t ms);
   void home(uint16_t ms = 600);
 
@@ -63,6 +67,14 @@ class Motion {
   uint32_t holdStart_ = 0;
   bool moving_ = false;
   bool holding_ = false;
+
+  // Patrzenie sprężyną (L)
+  bool following_ = false;
+  float followMaxSpeed_ = 220.0f;  // °/s
+  uint32_t followStart_ = 0;
+  bool softStart_ = false;
+  uint32_t lastUpdate_ = 0;
+  uint32_t stillSince_ = 0;  // od kiedy głowa stoi (do miękkiego startu)
 
   bool idleEnabled_ = true;
   bool asleep_ = false;

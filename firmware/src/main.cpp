@@ -128,6 +128,29 @@ void setupBle() {
   adv->start();
 }
 
+// --- Raport pozy -------------------------------------------------------
+// Telefon (kamera) porusza się razem z głową, więc aplikacja musi znać rzeczywistą pozę
+// – także w trakcie gestów i mikro-ruchów – żeby nie brać ruchu głowy za ruch człowieka.
+// Tylko przez BLE (bez portu szeregowego, żeby nie zaśmiecać monitora), najwyżej co 50 ms.
+
+void reportPose() {
+  static uint32_t lastAt = 0;
+  static Pose last{1000, 1000};
+  const uint32_t now = millis();
+  if (!bleConnected || statusChr == nullptr || now - lastAt < cfg::POSE_REPORT_MS) return;
+  const Pose p = motion.current();
+  if (fabsf(p.pan - last.pan) < cfg::POSE_REPORT_MIN_DEG && fabsf(p.tilt - last.tilt) < cfg::POSE_REPORT_MIN_DEG &&
+      now - lastAt < 1000) {
+    return;
+  }
+  char buf[32];
+  snprintf(buf, sizeof(buf), "A %.1f %.1f", p.pan, p.tilt);
+  statusChr->setValue(std::string(buf));
+  statusChr->notify();
+  last = p;
+  lastAt = now;
+}
+
 // --- Dotyk (opcjonalny TTP223) ----------------------------------------
 
 void pollTouch() {
@@ -195,5 +218,6 @@ void loop() {
   pollSerial();
   pollTouch();
   motion.update();
+  reportPose();
   delay(5);  // ~200 Hz aktualizacji ruchu
 }

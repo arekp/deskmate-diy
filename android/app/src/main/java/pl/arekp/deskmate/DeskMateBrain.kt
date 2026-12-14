@@ -45,7 +45,12 @@ import pl.arekp.deskmate.vision.HeadController
 import pl.arekp.deskmate.mcp.HomeIntent
 import pl.arekp.deskmate.mcp.McpManager
 import pl.arekp.deskmate.mcp.McpServerConfig
+import pl.arekp.deskmate.voice.AmbientEar
 import pl.arekp.deskmate.voice.BargeInMic
+import pl.arekp.deskmate.ai.ExpressTool
+import pl.arekp.deskmate.voice.live.LiveModels
+import pl.arekp.deskmate.voice.live.LiveSession
+import pl.arekp.deskmate.voice.wake.WakeWordDetector
 import pl.arekp.deskmate.voice.ListenPolicy
 import pl.arekp.deskmate.voice.Speech
 import pl.arekp.deskmate.voice.SpeechOption
@@ -98,14 +103,33 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     @Volatile private var interruptRequest: CompletableDeferred<String>? = null
     /** Kiedy słuchać: dotyk, przerwanie, jedno dopytanie po odpowiedzi albo głos, gdy patrzysz na robota. */
     private val policy = ListenPolicy()
-    /** Mikrofon w spoczynku – tylko pomiar głośności, żeby wiedzieć, że zaczynasz mówić. */
-    private val idleMic = BargeInMic(
+    /** Słowo budzące (modele w assets/wake) – tworzone raz, przy pierwszym nasłuchu (poza wątkiem głównym). */
+    private val wakeDetector: WakeWordDetector? by lazy { WakeWordDetector.create(activity) }
+
+    /** Mikrofon w spoczynku: głośność (zaczynasz mówić, patrząc na robota) + słowo budzące „DeskMate”. */
+    private val ear = AmbientEar(
+        wake = { if (settings.wakeWord) wakeDetector else null },
         onSpeech = {
             policy.onVoice(SystemClock.uptimeMillis())
             _ui.update { it.copy(listening = true) } // natychmiastowa reakcja, zanim ruszy rozpoznawanie
         },
-        onInfo = { k, v -> tech(if (k == "Przerywanie") "Nasłuch" else k, v) },
+        onWake = {
+            policy.onWakeWord()
+            lastFaceAt = SystemClock.uptimeMillis() // ktoś jest, nawet jeśli go nie widać
+            _ui.update { it.copy(listening = true) }
+            DiagLog.i("Rozmowa", "Słowo budzące")
+        },
+        onInfo = { k, v -> tech(k, v) },
     )
+
+    /** Trwająca rozmowa Gemini Live (null = brak). */
+    @Volatile private var live: LiveSession? = null
+    /** Kontekst ostatniej rozmowy Live – następna może go kontynuować. */
+    private var liveHandle: String? = null
+    private var liveHandleAt = 0L
+    private var liveModelOk: String? = null
+    /** Po nieudanym połączeniu Live przez chwilę zwykły tryb (nie próbujemy przy każdej wypowiedzi). */
+    private var liveFailUntil = 0L
     private var speakStartedAt = 0L
     /** Poprzednia odpowiedź została przerwana – powiemy o tym modelowi. */
     private var answerWasCut = false
@@ -158,7 +182,15 @@ class DeskMateBrain(private val activity: ComponentActivity) {
                 tech("Poza", if (sc.handRaised) "ręka w górze" else if (sc.personPose) "sylwetka" else "")
             }
         }
-        scope.launch { robot.events.collect { if (it.startsWith("TOUCH")) onTouch() } }
+        scope.launch {
+            robot.events.collect { line ->
+                when {
+                    line.startsWith("A ") -> parsePose(line)?.let { (p, t) -> head.onActualPose(p, t) }
+                    line.startsWith("TOUCH") -> onTouch()
+                }
+            }
+        }
+        scope.launch { headLoop() }
         scope.launch {
             var wasConnected = false
             robot.state.collect { s ->
@@ -191,7 +223,8 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         conversationJob?.cancel() // przerywa słuchanie i mówienie w toku
         conversationJob = null
         speech.stopSpeaking()
-        idleMic.requestStop()
+        ear.requestStop()
+        live?.end("ustawienia")
         faces.pause()
         robot.send("H")
         _ui.update { it.copy(listening = false, caption = "") }
@@ -211,7 +244,8 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     }
 
     fun stop() {
-        idleMic.requestStop()
+        ear.requestStop()
+        live?.end("zamknięcie aplikacji")
         robot.stop()
         faces.stop()
         speech.shutdown()
@@ -368,8 +402,23 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
     // --- Wzrok ---------------------------------------------------------------
 
+    /** Zachowania głowy, gdy człowieka nie widać (spojrzenie tam, gdzie poszedł; rozglądanie). */
+    private suspend fun headLoop() {
+        var lastMode = head.mode
+        while (scope.isActive) {
+            delay(100)
+            if (paused || asleep) continue
+            head.tick()
+            if (head.mode != lastMode) {
+                lastMode = head.mode
+                tech("Głowa", head.mode.label)
+            }
+        }
+    }
+
     private fun onFace(f: FaceObservation) {
         val now = SystemClock.uptimeMillis()
+        if (!f.present) head.onFace(f)
         if (f.present) {
             lastFaceAt = now
             if (faceSince == 0L) faceSince = now
@@ -420,20 +469,151 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             val trigger = if (speech.canListen && !speech.speaking.value) policy.next(now, someoneHere, engaged, asleep) else null
 
             if (trigger == null) {
-                // W spoczynku: mikrofon tylko mierzy głośność, gdy ktoś patrzy na robota
-                val wantMic = policy.wantsVoiceDetection(engaged, asleep) && !speech.speaking.value
-                if (wantMic && !idleMic.isRunning) idleMic.start()
-                if (!wantMic && idleMic.isRunning) {
-                    idleMic.stop()
-                    _ui.update { it.copy(listening = false) }
-                }
+                // W spoczynku: głośność (gdy ktoś patrzy na robota) i słowo budzące (zawsze, jeśli włączone)
+                val wantVad = policy.wantsVoiceDetection(engaged, asleep) && !speech.speaking.value
+                val wantEar = !speech.speaking.value && (wantVad || settings.wakeWord)
+                ear.vadEnabled = wantVad
+                ear.wakeEnabled = settings.wakeWord
+                if (wantEar && !ear.isRunning) ear.start()
+                if (!wantEar && ear.isRunning) ear.stop()
+                if (!wantVad && _ui.value.listening) _ui.update { it.copy(listening = false) }
                 delay(100)
                 continue
             }
 
-            idleMic.stop() // mikrofon musi być wolny dla rozpoznawania mowy
             policy.onListened()
+            if (trigger == ListenPolicy.Trigger.WAKE) {
+                event("Usłyszałem swoje imię")
+                if (asleep) wakeUp()
+            }
+            if (useLive()) {
+                // Łączenie trwa ~1 s: mikrofon nasłuchu zbiera w tym czasie to, co mówisz (po słowie budzącym
+                // już zbiera; przy wykryciu głosu – razem z ostatnią sekundą, bo zacząłeś mówić przed sygnałem)
+                if (trigger != ListenPolicy.Trigger.WAKE) {
+                    if (!ear.isRunning) ear.start()
+                    ear.startCapture(includeRecent = trigger == ListenPolicy.Trigger.VOICE)
+                }
+                if (liveConversation(trigger)) continue
+                ear.takeCapture() // Live się nie połączył – nagranie niepotrzebne, nasłuch wraca do zwykłej pracy
+            }
+            ear.stop() // mikrofon musi być wolny dla rozpoznawania mowy
             converse(trigger)
+        }
+    }
+
+    private fun useLive(): Boolean =
+        settings.liveVoice && settings.geminiKey.isNotBlank() && SystemClock.uptimeMillis() >= liveFailUntil
+
+    /**
+     * Rozmowa na żywo przez Gemini Live: trwa, dopóki rozmawiacie (koniec po ciszy, pożegnaniu albo dotyku).
+     * Zwraca false, gdy połączenia nie było – wtedy mózg odpowiada zwykłym trybem.
+     */
+    private suspend fun liveConversation(trigger: ListenPolicy.Trigger): Boolean {
+        tech("Słucham, bo", trigger.label)
+        setEmotion(Emotion.LISTENING)
+        setActivity(Activity.LISTENING)
+        _ui.update { it.copy(listening = true, caption = "") }
+        val now0 = SystemClock.uptimeMillis()
+        val heard = StringBuilder()
+        val said = StringBuilder()
+        var newTurn = true
+        var speakingNow = false
+        var lastBeatAt = 0L
+        val listener = object : LiveSession.Listener {
+            override fun onConnected(model: String, echoCancel: Boolean) {
+                tech("Rozmowa", "Gemini Live: $model, wycinanie echa: ${if (echoCancel) "tak" else "nie"}")
+                tech("LLM czas", "${SystemClock.uptimeMillis() - now0} ms do połączenia")
+                if (model != liveModelOk) event("Rozmowa na żywo: $model")
+            }
+            override fun onHeard(text: String) {
+                heard.append(text)
+                val h = heard.toString().trim()
+                _ui.update { it.copy(caption = "„${h.takeLast(140)}”", ticker = it.ticker.copy(heard = h.takeLast(200))) }
+            }
+            override fun onSaid(text: String) {
+                if (newTurn) { said.clear(); newTurn = false }
+                said.append(text)
+                _ui.update { it.copy(caption = said.toString().trim().takeLast(160)) }
+            }
+            override fun onTurnComplete() {
+                if (heard.isNotBlank() || said.isNotBlank()) {
+                    DiagLog.i("Rozmowa", "Live: „${heard.toString().trim().take(300)}” → „${said.toString().trim().take(400)}”")
+                }
+                heard.clear()
+                newTurn = true
+                if (_ui.value.emotion == Emotion.LISTENING || _ui.value.emotion == Emotion.THINKING) setEmotion(Emotion.NEUTRAL)
+            }
+            override fun onLevel(speaking: Boolean, level: Float) {
+                val now = SystemClock.uptimeMillis()
+                if (speaking != speakingNow) {
+                    speakingNow = speaking
+                    _ui.update { it.copy(speaking = speaking, listening = !speaking) }
+                    setActivity(if (speaking) Activity.SPEAKING else Activity.LISTENING)
+                }
+                if (speaking && level > 0.12f && now - lastBeatAt > 170) {
+                    lastBeatAt = now
+                    _ui.update { it.copy(speechBeat = SpeechBeat(++beatSeq, 1)) }
+                }
+            }
+            override fun onExpress(emotion: Emotion, gesture: String?) {
+                setEmotion(emotion, holdMs = 4000)
+                gesture?.let {
+                    this@DeskMateBrain.gesture(it)
+                    event("Gest: ${GESTURE_NAMES[it] ?: it}")
+                }
+            }
+            override fun onTool(name: String, ok: Boolean, ms: Long) {
+                event("Narzędzie $name ${if (ok) "✓" else "✗"} ($ms ms)")
+            }
+            override fun onInfo(text: String) = event(text)
+        }
+        val session = LiveSession(
+            audioManager = activity.getSystemService(android.media.AudioManager::class.java),
+            apiKey = settings.geminiKey,
+            models = LiveModels.candidates(liveModelOk ?: settings.liveModel),
+            voice = settings.liveVoiceName,
+            systemPrompt = Config.livePrompt(whereIsPerson = head.whereIsPerson()),
+            tools = builtInTools + ExpressTool { _, _ -> } + mcp.tools(),
+            scope = scope,
+            listener = listener,
+        )
+        if (now0 - liveHandleAt < LIVE_CONTEXT_KEEP_MS) session.resumeHandle = liveHandle
+        live = session
+        val outcome = try {
+            session.run(
+                preRoll = {
+                    val pre = ear.takeCapture()
+                    ear.stop()
+                    if (pre.isNotEmpty()) tech("Nasłuch", "do rozmowy: ${pre.size * 80} ms nagrania sprzed połączenia")
+                    pre
+                },
+                shouldEnd = { paused },
+            )
+        } finally {
+            live = null
+        }
+        liveHandle = session.resumeHandle
+        liveHandleAt = SystemClock.uptimeMillis()
+        _ui.update { it.copy(speaking = false, listening = false) }
+        setActivity(Activity.IDLE)
+        if (_ui.value.emotion == Emotion.LISTENING || _ui.value.emotion == Emotion.THINKING) setEmotion(Emotion.NEUTRAL)
+        return when (outcome) {
+            is LiveSession.Outcome.Unavailable -> {
+                liveFailUntil = SystemClock.uptimeMillis() + LIVE_RETRY_AFTER_MS
+                event("Gemini Live niedostępny (${outcome.reason}) – zwykły tryb")
+                DiagLog.w("Rozmowa", "Live niedostępny: ${outcome.reason}")
+                tech("Rozmowa", "zwykły tryb: ${outcome.reason}")
+                false
+            }
+            is LiveSession.Outcome.Ended -> {
+                liveModelOk = session.model ?: liveModelOk
+                DiagLog.i("Rozmowa", "Koniec rozmowy Live: ${outcome.reason} (${(SystemClock.uptimeMillis() - now0) / 1000} s)")
+                scope.launch {
+                    delay(3000)
+                    if (live == null && _ui.value.ticker.activity == Activity.IDLE) _ui.update { it.copy(caption = "") }
+                }
+                true
+            }
         }
     }
 
@@ -520,6 +700,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             if (SystemClock.uptimeMillis() - speakStartedAt > Config.WAVE_INTERRUPT_AFTER_MS) requestInterrupt("machanie")
             return
         }
+        if (live != null) return
         event("Widzę machanie")
         val now = SystemClock.uptimeMillis()
         lastFaceAt = now
@@ -538,6 +719,11 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
     /** Dotknięcie ekranu: przerwij mówienie albo zacznij słuchać od razu. */
     fun onTap() {
+        live?.let {
+            it.end("dotyk")
+            event("Koniec rozmowy (dotyk)")
+            return
+        }
         if (requestInterrupt("dotyk")) return
         if (_ui.value.ticker.activity == Activity.IDLE || asleep) {
             if (asleep) wakeUp()
@@ -602,7 +788,18 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     }
 
     private companion object {
-        val LOGGED_TECH = setOf("STT", "TTS", "STT czas", "TTS czas", "LLM czas", "Słucham, bo", "Wzrok")
+        /** „A 12.5 -3.0” → (12.5, -3.0); null przy błędzie. */
+        fun parsePose(line: String): Pair<Float, Float>? {
+            val parts = line.trim().split(' ')
+            if (parts.size < 3) return null
+            val p = parts[1].toFloatOrNull() ?: return null
+            val t = parts[2].toFloatOrNull() ?: return null
+            return p to t
+        }
+        /** Kolejna rozmowa Live w tym czasie pamięta poprzednią (wznowienie sesji). */
+        const val LIVE_CONTEXT_KEEP_MS = 10 * 60_000L
+        const val LIVE_RETRY_AFTER_MS = 3 * 60_000L
+        val LOGGED_TECH = setOf("Rozmowa", "STT", "TTS", "STT czas", "TTS czas", "LLM czas", "Słucham, bo", "Wzrok")
         val GREETINGS = listOf("Cześć!", "Hej, hej!", "O, cześć! Miło Cię widzieć.", "Witaj!")
         val GESTURE_NAMES = mapOf(
             "nod" to "kiwam głową",

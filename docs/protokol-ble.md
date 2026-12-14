@@ -18,7 +18,7 @@ Jedna komenda w linii. Jeden zapis może zawierać kilka komend oddzielonych `\n
 
 | Komenda | Parametry | Odpowiedź | Opis |
 |---|---|---|---|
-| `L <pan> <tilt> [ms]` | pan −80…80, tilt −25…30, ms 20…5000 (domyślnie 400) | brak | Płynnie spójrz w punkt. Przerywa bieżący gest. Wysyłana często przy śledzeniu twarzy. |
+| `L <pan> <tilt> [ms]` | pan −80…80, tilt −25…30, ms 20…5000 (domyślnie 400) | brak | Płynnie spójrz w punkt. Przerywa bieżący gest. Wysyłana często przy śledzeniu twarzy. Ruch to sprężyna: co 20 ms 35% pozostałej drogi, prędkość z `ms` (≈ czas dojścia), w granicach 15–220°/s; po ≥3 s bezruchu pierwsze 400 ms łagodniej. |
 | `G <gest>` | `nod`, `shake`, `happy`, `sad`, `curious`, `sleep`, `wake` | `OK` / `ERR …` | Gest względem bieżącego kierunku patrzenia. |
 | `H` | – | `OK` | Powrót do środka. |
 | `I <0\|1>` | – | `OK` | Mikro-ruchy w spoczynku wył./wł. |
@@ -33,6 +33,7 @@ Konwencja kierunków: **pan > 0 = w prawo robota**, **tilt > 0 = w górę**.
 | Komunikat | Kiedy |
 |---|---|
 | `TOUCH` | dotknięto czujnika na głowie (robot sam wykonuje też gest `happy`) |
+| `A <pan> <tilt>` | rzeczywista poza głowy (także w trakcie gestów i mikro-ruchów), najwyżej co 50 ms przy ruchu i raz na sekundę w spoczynku. Kamera jedzie razem z głową – aplikacja liczy z tego, gdzie jest twarz w pokoju. Tylko BLE, nie port szeregowy. |
 | `OK`, `ERR <opis>`, `S …`, `PONG` | odpowiedzi na komendy |
 
 ## Rozszerzanie

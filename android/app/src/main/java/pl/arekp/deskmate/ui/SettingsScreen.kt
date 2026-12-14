@@ -64,6 +64,7 @@ data class ConfigDraft(
     val mcpServers: List<McpServerConfig>,
     val city: String,
     val stt: String, val tts: String, val bargeIn: Boolean,
+    val live: Boolean, val liveModel: String, val liveVoice: String, val wake: Boolean,
     val cameraPip: Boolean, val debug: Boolean,
     val logRepo: String, val logToken: String, val logAuto: Boolean,
     val screenUrl: String, val screenToken: String,
@@ -78,6 +79,7 @@ data class ConfigDraft(
         s.mcpServersJson = McpServerConfig.listToJson(mcpServers)
         s.homeCity = city
         s.sttService = stt; s.ttsEngine = tts; s.bargeInVoice = bargeIn
+        s.liveVoice = live; s.liveModel = liveModel; s.liveVoiceName = liveVoice; s.wakeWord = wake
         s.showCameraPreview = cameraPip; s.debugMode = debug
         s.logRepo = logRepo; s.logToken = logToken; s.logAutoUpload = logAuto
         s.screenHelperUrl = screenUrl; s.screenHelperToken = screenToken
@@ -88,7 +90,9 @@ data class ConfigDraft(
         fun from(s: Settings) = ConfigDraft(
             s.routerMode, s.geminiKey, s.geminiModel, s.openRouterKey, s.openRouterModel, s.claudeKey, s.claudeModel,
             McpServerConfig.listFromJson(s.mcpServersJson), s.homeCity,
-            s.sttService, s.ttsEngine, s.bargeInVoice, s.showCameraPreview, s.debugMode,
+            s.sttService, s.ttsEngine, s.bargeInVoice,
+            s.liveVoice, s.liveModel, s.liveVoiceName, s.wakeWord,
+            s.showCameraPreview, s.debugMode,
             s.logRepo, s.logToken, s.logAutoUpload, s.screenHelperUrl, s.screenHelperToken,
         )
     }
@@ -188,7 +192,21 @@ fun SettingsScreen(
                             }
                         }
                         item {
-                            Group(Sec.SPEECH.title, "Głos wybierzesz w telefonie: Ustawienia → Zarządzanie ogólne → Język → Zamiana tekstu na mowę.") {
+                            Group(Sec.SPEECH.title, "Rozmowa na żywo: głos i słuch prosto z Gemini (klucz Gemini), można przerywać w pół zdania. Gdy Live nie działa, robot sam przechodzi na tryb zwykły poniżej.") {
+                                Toggle("Rozmowa na żywo (Gemini Live)", d.live) { d = d.copy(live = it) }
+                                if (d.live) {
+                                    Label("Głos robota")
+                                    Choices(
+                                        pl.arekp.deskmate.voice.live.LiveModels.VOICES.map { (id, label) -> SpeechOption(id, label) },
+                                        d.liveVoice,
+                                    ) { d = d.copy(liveVoice = it) }
+                                    Field("Model Live", d.liveModel) { d = d.copy(liveModel = it) }
+                                    Hint("Gdy model nie działa, aplikacja próbuje kolejnych: " + pl.arekp.deskmate.voice.live.LiveModels.FALLBACKS.joinToString(", ") + ". Rozmowa kończy się po ~12 s ciszy, pożegnaniu albo dotknięciu ekranu.")
+                                }
+                                Toggle("Słowo budzące „DeskMate”", d.wake) { d = d.copy(wake = it) }
+                                Hint("Rozpoznawane w telefonie, dźwięk nie jest wysyłany, dopóki nie padnie imię. Działa też, gdy robot śpi.")
+                                HorizontalDivider()
+                                Label("Tryb zwykły – głos wybierzesz w telefonie: Ustawienia → Zarządzanie ogólne → Język → Zamiana tekstu na mowę.")
                                 Label("Rozpoznawanie mowy (STT)")
                                 Choices(actions.sttOptions, d.stt) { d = d.copy(stt = it) }
                                 Label("Synteza mowy (TTS)")

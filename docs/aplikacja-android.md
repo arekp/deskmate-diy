@@ -34,12 +34,14 @@ Aplikacja **DeskMate DIY** zamienia telefon w „mózg” i „twarz” robota. 
 |---|---|---|---|
 | **Robot (ESP32)** | Bluetooth LE, usługa `4d7d0001-…` | komendy tekstowe `L`/`G`/`H` → robot; zdarzenia `TOUCH`, `OK` ← robot | stale, gdy robot jest w zasięgu ([protokol-ble.md](protokol-ble.md)) |
 | **Modele AI (przez router)** | HTTPS → Gemini API (`generativelanguage.googleapis.com`), OpenRouter (`openrouter.ai`), Claude (`api.anthropic.com`) | tekst rozmowy, definicje narzędzi; opcjonalnie zrzut ekranu | po każdej wypowiedzi użytkownika |
-| **Rozpoznawanie mowy** | systemowa usługa Androida (`SpeechRecognizer`) | dźwięk z mikrofonu → tekst; zwykle przetwarzany przez usługę Google/Samsung, często w chmurze | gdy robot „słucha” |
+| **Rozmowa na żywo (domyślnie)** | WebSocket → Gemini Live API (`BidiGenerateContent`), nagłówek `x-goog-api-key` | mikrofon PCM 16 kHz ↑, głos PCM 24 kHz ↓, napisy obu stron, wywołania narzędzi | od słowa budzącego / dotyku / głosu do końca rozmowy (cisza ~12 s, pożegnanie, dotyk) |
+| **Słowo budzące** | w telefonie (openWakeWord TFLite z Usług Google Play + własny klasyfikator) | **dźwięk nie wychodzi z telefonu** | stale w spoczynku (wyłączane w ustawieniach) |
+| **Rozpoznawanie mowy** (tryb zwykły / zapas) | systemowa usługa Androida (`SpeechRecognizer`) | dźwięk z mikrofonu → tekst; zwykle przetwarzany przez usługę Google/Samsung, często w chmurze | gdy robot „słucha” |
 | **Synteza mowy** | systemowy `TextToSpeech` (głos pl-PL) | tekst → dźwięk | gdy robot odpowiada |
 | **Pomocnik ekranu PC** (opcja) | HTTP w LAN, nagłówek `X-Token` | JPEG ze zrzutem ekranu | tylko gdy poprosisz „spójrz na mój ekran” |
 | **Kamera** | CameraX + ML Kit Face Detection | obraz **nie opuszcza telefonu** – wychodzi tylko pozycja twarzy | stale |
 
-Uprawnienia: `CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` (Android 12+) / `ACCESS_FINE_LOCATION` (Android 8–11), `INTERNET`.
+Uprawnienia: `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (głośnik w trybie rozmowy – wycinanie echa w Live), `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` (Android 12+) / `ACCESS_FINE_LOCATION` (Android 8–11), `INTERNET`.
 
 ## 2. Moduły
 
@@ -59,7 +61,12 @@ Uprawnienia: `CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` (An
 | `ai/WeatherTool.kt` | `get_weather`: pogoda i prognoza z Open-Meteo (bez klucza), miasto domyślne z ustawień | OkHttp |
 | `ai/WebSearchTool.kt` | `web_search`: Google przez Gemini (grounding, klucz Gemini), bez klucza / przy błędzie – Wikipedia | OkHttp |
 | `ai/LookTool.kt` | narzędzie `look_around` dla modelu: opis kadru tekstem (twarz, etykiety, ręka, OCR) – obraz nie wychodzi z telefonu | – |
-| `vision/HeadController.kt` | pętla śledzenia: odchyłka twarzy w stopniach × wzmocnienie → komenda `L pan tilt 180`, max 10/s, strefa martwa, pauza po geście | `DeviceProfile`, `Config` |
+| `vision/HeadController.kt` | ruch głowy „jak pies”: kierunek twarzy **w pokoju** (rzeczywista poza z firmware `A pan tilt` + odchyłka w kadrze), histereza – małe przesunięcia tylko oczami, po zgubieniu: spojrzenie tam, gdzie poszedłeś, powrót, co ~20 s spokojne rozglądanie; komendy `L pan tilt ms` | `DeviceProfile`, `Config` |
+| `voice/live/LiveSession.kt` | **rozmowa na żywo** (Gemini Live): połączenie z zapasowymi modelami, wznowienie kontekstu (uchwyt sesji, 10 min), narzędzia w trakcie mówienia (`express` w tle), `end_conversation`, koniec po ciszy | OkHttp WebSocket |
+| `voice/live/LiveProtocol.kt` | wiadomości Live API (setup, audio, toolResponse, odczyt zdarzeń) – czysty JSON, testy w `LiveProtocolTest` | org.json |
+| `voice/live/LiveAudio.kt` | mikrofon 16 kHz (AEC, NS) i głośnik 24 kHz w trybie rozmowy (MODE_IN_COMMUNICATION) – da się przerwać robotowi | AudioRecord, AudioTrack |
+| `voice/AmbientEar.kt` | nasłuch w spoczynku – jeden mikrofon: głośność (zaczynasz mówić, patrząc na robota), słowo budzące, zapis od sygnału do połączenia z Live | `BargeInVad`, `WakeWordDetector` |
+| `voice/wake/WakeWordDetector.kt`, `WakeModel.kt` | słowo budzące „DeskMate”: melspektrogram + odciski openWakeWord (TFLite z Usług Google Play), klasyfikator w czystym Kotlinie; modele w `assets/wake` z treningu `tools/wakeword` | play-services-tflite |
 | `voice/Speech.kt` | `listenOnce()` – jedna wypowiedź → tekst; `say()` – mówi i czeka na koniec | SpeechRecognizer, TextToSpeech |
 | `ai/Assistant.kt` | rozmowa: historia (20 wiadomości) we wspólnym formacie, **pętla narzędzi** (do 4 rund), wycofanie tury po błędzie | `LlmRouter` |
 | `ai/llm/LlmRouter.kt` | **router modeli**: kolejność wg trybu, automatyczne przełączanie przy limitach i błędach, „ławka kar” | dostawcy |
@@ -68,7 +75,7 @@ Uprawnienia: `CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` (An
 | `ai/AssistantTool.kt` | interfejs narzędzia + pomocniki do schematów JSON | – |
 | `ai/Tools.kt` | narzędzie `look_at_screen` (oraz `ExpressTool`/`TimeTool` – zostawione, ale nieużywane: mina i czas idą bez dodatkowej rundy) | `Settings`, OkHttp |
 | `ai/ExpressionTag.kt` | odczyt miny i gestu ze znacznika na początku odpowiedzi, np. `[happy nod]` | – |
-| `voice/ListenPolicy.kt` | kiedy słuchać: dotyk, przerwanie, jedno dopytanie, głos przy spojrzeniu | – |
+| `voice/ListenPolicy.kt` | kiedy słuchać: dotyk, słowo budzące, przerwanie, jedno dopytanie, głos przy spojrzeniu | – |
 | `voice/BargeInMic.kt`, `voice/BargeInVad.kt` | lekki nasłuch głośności: przerywanie robota i wykrycie, że zaczynasz mówić | – |
 | `ui/EyesScreen.kt` | rysowanie twarzy na Canvas: oczy (powieki, asymetria, blask, kolor), usta poruszające się w rytm sylab mówionych przez TTS, dodatki (rumieńce, serca, „Zzz”, kropki myślenia, „?”, iskierki), mruganie, sakkady, kropka „słucham”, napisy | Compose |
 | `ui/FaceStyle.kt` | parametry twarzy dla każdej emocji (same liczby – łatwo stroić i testować) | – |
@@ -94,7 +101,24 @@ conversationLoop() ─► rozmowa (niżej)
 sleepWatcher()     ─► 60 s bez twarzy → G sleep + oczy SLEEPY
 ```
 
-### 3.3 Rozmowa (bez słowa-klucza)
+### 3.3a Rozmowa na żywo (Gemini Live, domyślnie)
+
+```
+ [czeka] – nasłuch w telefonie: słowo budzące „DeskMate” (zawsze, też we śnie) + głośność, gdy patrzysz na robota
+    │  sygnał: słowo budzące · dotknięcie · zaczynasz mówić, patrząc na robota
+    ▼  (łączenie ~1 s – mikrofon nasłuchu zbiera, co mówisz; trafia do Gemini zaraz po połączeniu)
+ [ROZMOWA] jeden WebSocket: mikrofon płynie na bieżąco, głos wraca od razu (usta w rytm głośności)
+    │   • przerywasz głosem → robot milknie (serwer: „interrupted”; telefon wycina echo w trybie rozmowy)
+    │   • model sam woła narzędzia: express (mina + gest, w tle), pogoda, wyszukiwarka, kamera, ekran PC, Home Assistant
+    │   • napisy: co usłyszał / co mówi
+    ▼  koniec: ~12 s ciszy · pożegnanie (narzędzie end_conversation) · dotknięcie · ustawienia
+ [czeka] – kolejna rozmowa w ciągu 10 min pamięta poprzednią (wznowienie sesji)
+```
+
+Gdy Live nie działa (brak klucza, limit, model niedostępny), robot od razu odpowiada **trybem zwykłym** poniżej
+i przez 3 minuty nie próbuje Live ponownie. Modele: wybrany w ustawieniach, potem zapasowe (`LiveModels`).
+
+### 3.3 Rozmowa w trybie zwykłym (rozpoznawanie mowy → router → synteza)
 
 ```
  [czeka] – oczy śledzą twarz; gdy patrzysz na robota, mikrofon mierzy TYLKO głośność (BargeInMic)
@@ -120,7 +144,10 @@ Mina i gest: model pisze np. `[happy nod] Jasne!`. `Expression.parse()` usuwa zn
 
 ### 3.4 Śledzenie twarzy
 
-Kamera jest w telefonie i obraca się razem z głową, więc to pętla sprzężenia zwrotnego. Szczegóły i strojenie: [sterowanie-mocowaniem.md](sterowanie-mocowaniem.md).
+Kamera jest w telefonie i obraca się razem z głową, więc to pętla sprzężenia zwrotnego. Od wersji z „ruchem jak pies”
+aplikacja liczy kierunek twarzy w pokoju z **rzeczywistej** pozy głowy (firmware zgłasza `A pan tilt`, także w trakcie
+gestów), cel głowy jest bezwzględny (bez sumowania poprawek), a głowa rusza dopiero przy odchyłce > 9° (daleko 13°) –
+mniejsze załatwiają oczy. Firmware prowadzi ruch sprężyną (35% drogi co 20 ms, 15–220°/s). Szczegóły i strojenie: [sterowanie-mocowaniem.md](sterowanie-mocowaniem.md).
 
 ### 3.4a Przerywanie robota
 

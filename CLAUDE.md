@@ -11,6 +11,7 @@ Biurkowy robot-asystent: telefon z Androidem = mózg i twarz, ESP32 + 2 serwa = 
   - Alternatywa magnetyczna, gdyby zmienić decyzję: Samsung EP-P2900 (Qi2 25 W).
 - **Platforma aplikacji:** Android (Kotlin + Compose). Klucze wpisywane w aplikacji (przytrzymanie palca na oczach), nie w repo.
 - **Modele AI – router** (`ai/llm/LlmRouter.kt`): tryb domyślny AUTO = Gemini (darmowy pakiet właściciela) → OpenRouter (darmowe modele) → Claude API (płatne; Claude Pro właściciela NIE obejmuje API). Automatyczne przełączanie przy 429/402/401/5xx.
+- **Rozmowa głosowa (decyzja właściciela 14.12.2026):** domyślnie **Gemini Live** (`voice/live/`, klucz Gemini, model `gemini-3.8-live` + zapasowe); router powyżej działa w trybie zwykłym i jako zapas, gdy Live niedostępny. Słowo budzące „DeskMate” w telefonie (`voice/wake/`, model z `tools/wakeword/` trenowany w GitHub Actions – workflow `wakeword.yml` sam commituje `assets/wake`). Pomysły i fragmenty z projektu Orbit (dinosaurmike/Orbit, **MIT** – zachować informację o autorach w plikach).
 - **Firmware:** ESP32 (PlatformIO, Arduino), protokół tekstowy BLE – `docs/protokol-ble.md`. UUID muszą być zgodne w firmware, aplikacji i `tools/ble_console.py`.
 
 ## Budowanie i wydania

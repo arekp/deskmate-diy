@@ -115,6 +115,8 @@ dependencies {
 
     // HTTP do API modelu językowego i pomocnika ekranu
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Słowo budzące: modele openWakeWord (TFLite) uruchamiane środowiskiem z Usług Google Play – nic nie dokłada do APK
+    implementation("com.google.android.gms:play-services-tflite-java:16.4.0")
 
     // Testy jednostkowe logiki (JVM, bez telefonu)
     testImplementation("junit:junit:4.13.2")

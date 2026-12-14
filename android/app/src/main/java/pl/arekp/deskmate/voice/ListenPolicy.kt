@@ -8,7 +8,8 @@ package pl.arekp.deskmate.voice
  *  - [Trigger.TAP] – dotknięcie ekranu,
  *  - [Trigger.INTERRUPTED] – przerwanie robota w trakcie mówienia,
  *  - [Trigger.FOLLOW_UP] – RAZ zaraz po odpowiedzi (dopytanie), jeśli ktoś jest przed robotem,
- *  - [Trigger.VOICE] – lokalny wykrywacz głosu usłyszał mowę, a użytkownik patrzy na robota.
+ *  - [Trigger.VOICE] – lokalny wykrywacz głosu usłyszał mowę, a użytkownik patrzy na robota,
+ *  - [Trigger.WAKE] – słowo budzące („DeskMate”), działa też, gdy robot śpi albo nikt nie patrzy.
  * Po ciszy nic się nie dzieje, dopóki nie przyjdzie nowy sygnał.
  */
 class ListenPolicy(
@@ -16,15 +17,17 @@ class ListenPolicy(
     private val voiceFreshMs: Long = VOICE_FRESH_MS,
 ) {
     enum class Trigger(val label: String) {
-        TAP("dotyk"), INTERRUPTED("przerwanie"), FOLLOW_UP("dopytanie"), VOICE("głos"),
+        TAP("dotyk"), INTERRUPTED("przerwanie"), FOLLOW_UP("dopytanie"), VOICE("głos"), WAKE("słowo budzące"),
     }
 
     @Volatile private var tap = false
     @Volatile private var interrupted = false
     @Volatile private var followUpUntil = 0L
     @Volatile private var voiceAt = 0L
+    @Volatile private var wake = false
 
     fun onTap() { tap = true }
+    fun onWakeWord() { wake = true }
     fun onInterrupted() { interrupted = true }
     /** Robot skończył odpowiadać (nie przerwany) – otwórz okno na jedno dopytanie. */
     fun onAnswered(now: Long) { followUpUntil = now + followUpMs }
@@ -34,6 +37,7 @@ class ListenPolicy(
     /** Słuchanie się odbyło – zużywa wszystkie sygnały (także okno dopytania: tylko jedno). */
     fun onListened() {
         tap = false
+        wake = false
         interrupted = false
         followUpUntil = 0L
         voiceAt = 0L
@@ -45,6 +49,7 @@ class ListenPolicy(
      */
     fun next(now: Long, someoneHere: Boolean, engaged: Boolean, asleep: Boolean): Trigger? = when {
         tap -> Trigger.TAP
+        wake -> Trigger.WAKE
         interrupted -> Trigger.INTERRUPTED
         asleep -> null
         followUpUntil > now && someoneHere -> Trigger.FOLLOW_UP

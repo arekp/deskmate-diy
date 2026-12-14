@@ -1,0 +1,9 @@
+# Trening słowa budzącego (GitHub Actions, Python 3.11)
+piper-tts==1.2.0
+openwakeword==0.6.0
+onnxruntime>=1.17,<2
+numpy<2
+scipy>=1.11
+scikit-learn>=1.4
+requests
+soundfile>=0.12

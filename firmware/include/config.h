@@ -39,6 +39,17 @@ constexpr bool  TILT_INVERT    = false;
 constexpr int   SERVO_MIN_US   = 500;
 constexpr int   SERVO_MAX_US   = 2500;
 
+// --- Patrzenie (komenda L) ---------------------------------------------
+// Sprężyna: co 20 ms pokonaj tę część odległości do celu (0.35 = szybko, bez przestrzelenia).
+constexpr float    FOLLOW_EASING       = 0.35f;
+constexpr float    FOLLOW_MAX_SPEED    = 220.0f;  // °/s – szybciej wygląda nienaturalnie
+constexpr float    FOLLOW_MIN_SPEED    = 15.0f;   // °/s – najwolniejsze rozglądanie
+constexpr uint32_t SOFT_START_AFTER_MS = 3000;    // stała tyle ms -> pierwszy ruch łagodny
+constexpr uint32_t SOFT_START_MS       = 400;
+// Raport rzeczywistej pozy do telefonu ("A pan tilt") – kamera jedzie razem z głową.
+constexpr uint32_t POSE_REPORT_MS      = 50;
+constexpr float    POSE_REPORT_MIN_DEG = 0.5f;
+
 // --- Zachowanie --------------------------------------------------------
 constexpr uint32_t IDLE_DELAY_MS   = 4000;  // po ilu ms bez komend zaczyna "oddychać"
 constexpr float    IDLE_PAN_RANGE  = 6.0f;  // amplituda mikro-ruchów w spoczynku
