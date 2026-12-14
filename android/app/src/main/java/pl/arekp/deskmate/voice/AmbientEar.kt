@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  * Nasłuch w spoczynku – jeden mikrofon do trzech rzeczy, wszystko w telefonie:
  *  - wykrywacz głosu (głośność, [BargeInVad]) – gdy [vadEnabled], zgłasza [onSpeech],
  *  - słowo budzące ([WakeWordDetector], gdy jest) – zgłasza [onWake],
- *  - po słowie budzącym zbiera dalszy dźwięk ([takeCapture]), żeby „DeskMate, jaka pogoda?” powiedziane
+ *  - po słowie budzącym zbiera dalszy dźwięk ([takeCapture]), żeby „Alfredzie, jaka pogoda?” powiedziane
  *    jednym tchem dotarło do rozmowy w całości, zanim połączy się Gemini Live.
  * Dźwięk nie jest zapisywany ani wysyłany poza rozmowę, o którą poprosiłeś słowem budzącym.
  */

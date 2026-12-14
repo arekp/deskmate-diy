@@ -6,9 +6,9 @@ import kotlin.math.exp
 
 /**
  * Mały klasyfikator słowa budzącego (perceptron wielowarstwowy) na cechach openWakeWord:
- * 16 kolejnych „odcisków” dźwięku po 96 liczb (ostatnie ~1,3 s) → prawdopodobieństwo, że właśnie padło „DeskMate”.
+ * 16 kolejnych „odcisków” dźwięku po 96 liczb (ostatnie ~1,3 s) → prawdopodobieństwo, że właśnie padło imię robota („Alfred” / „Alfredzie”).
  *
- * Wagi trenuje `tools/wakeword/train.py` (GitHub Actions) i zapisuje w `assets/wake/deskmate.json`.
+ * Wagi trenuje `tools/wakeword/train.py` (GitHub Actions) i zapisuje w `assets/wake/slowo_budzace.json`.
  * Czysty Kotlin – bez bibliotek, łatwy do testu (plik zawiera przykład wejścia i oczekiwany wynik).
  */
 class WakeModel(
@@ -64,7 +64,7 @@ class WakeModel(
                 Layer(Array(w.length()) { floats(w.getJSONArray(it)) }, floats(l.getJSONArray("b")), l.optString("act") == "relu")
             }
             return WakeModel(
-                name = j.optString("name", "deskmate"),
+                name = j.optString("name", "alfred"),
                 threshold = j.optDouble("threshold", 0.6).toFloat(),
                 minFrames = j.optInt("min_frames", 2),
                 mean = j.optJSONArray("mean")?.let(::floats),

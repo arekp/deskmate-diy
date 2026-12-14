@@ -106,7 +106,7 @@ class Settings(context: Context) {
         get() = read(KEY_LIVE_VOICE, DEFAULT_LIVE_VOICE)
         set(v) = write(KEY_LIVE_VOICE, v)
 
-    /** Słowo budzące („DeskMate”) – rozpoznawane w telefonie, bez wysyłania dźwięku. */
+    /** Słowo budzące („Alfred” / „Alfredzie”) – rozpoznawane w telefonie, bez wysyłania dźwięku. */
     var wakeWord: Boolean
         get() = prefs.getBoolean(KEY_WAKE, true)
         set(v) = prefs.edit().putBoolean(KEY_WAKE, v).apply()

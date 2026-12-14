@@ -203,7 +203,7 @@ fun SettingsScreen(
                                     Field("Model Live", d.liveModel) { d = d.copy(liveModel = it) }
                                     Hint("Gdy model nie działa, aplikacja próbuje kolejnych: " + pl.arekp.deskmate.voice.live.LiveModels.FALLBACKS.joinToString(", ") + ". Rozmowa kończy się po ~12 s ciszy, pożegnaniu albo dotknięciu ekranu.")
                                 }
-                                Toggle("Słowo budzące „DeskMate”", d.wake) { d = d.copy(wake = it) }
+                                Toggle("Słowo budzące „Alfred” / „Alfredzie”", d.wake) { d = d.copy(wake = it) }
                                 Hint("Rozpoznawane w telefonie, dźwięk nie jest wysyłany, dopóki nie padnie imię. Działa też, gdy robot śpi.")
                                 HorizontalDivider()
                                 Label("Tryb zwykły – głos wybierzesz w telefonie: Ustawienia → Zarządzanie ogólne → Język → Zamiana tekstu na mowę.")
