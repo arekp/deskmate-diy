@@ -135,12 +135,14 @@ class WakeWordDetector private constructor(
         const val WARMUP_CHUNKS = 20      // pierwsze 1,6 s: bufory się zapełniają
         const val COOLDOWN_MS = 2_000L
         const val ASSET_DIR = "wake"
+        /** Wagi klasyfikatora dla słowa budzącego (dziś „Alfred” / „Alfredzie”). */
+        const val MODEL_FILE = "slowo_budzace.json"
 
         /** Wczytuje modele z assets/wake; null, gdy czegoś brak (np. model jeszcze niewytrenowany). */
         fun create(context: Context): WakeWordDetector? = try {
             val am = context.assets
             val files = am.list(ASSET_DIR)?.toSet().orEmpty()
-            if (!files.containsAll(listOf("melspectrogram.tflite", "embedding_model.tflite", "deskmate.json"))) {
+            if (!files.containsAll(listOf("melspectrogram.tflite", "embedding_model.tflite", MODEL_FILE))) {
                 DiagLog.i(TAG, "Brak modeli słowa budzącego w assets/wake – działam bez niego")
                 null
             } else {
@@ -150,7 +152,7 @@ class WakeWordDetector private constructor(
                     val bytes = am.open("$ASSET_DIR/$name").use { it.readBytes() }
                     return ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).also { it.rewind() }
                 }
-                val model = WakeModel.fromJson(am.open("$ASSET_DIR/deskmate.json").bufferedReader().readText())
+                val model = WakeModel.fromJson(am.open("$ASSET_DIR/$MODEL_FILE").bufferedReader().readText())
                 WakeWordDetector(
                     InterpreterApi.create(load("melspectrogram.tflite"), opts),
                     InterpreterApi.create(load("embedding_model.tflite"), opts),

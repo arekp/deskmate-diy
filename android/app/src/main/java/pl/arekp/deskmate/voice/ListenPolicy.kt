@@ -9,7 +9,7 @@ package pl.arekp.deskmate.voice
  *  - [Trigger.INTERRUPTED] – przerwanie robota w trakcie mówienia,
  *  - [Trigger.FOLLOW_UP] – RAZ zaraz po odpowiedzi (dopytanie), jeśli ktoś jest przed robotem,
  *  - [Trigger.VOICE] – lokalny wykrywacz głosu usłyszał mowę, a użytkownik patrzy na robota,
- *  - [Trigger.WAKE] – słowo budzące („DeskMate”), działa też, gdy robot śpi albo nikt nie patrzy.
+ *  - [Trigger.WAKE] – słowo budzące („Alfred” / „Alfredzie”), działa też, gdy robot śpi albo nikt nie patrzy.
  * Po ciszy nic się nie dzieje, dopóki nie przyjdzie nowy sygnał.
  */
 class ListenPolicy(

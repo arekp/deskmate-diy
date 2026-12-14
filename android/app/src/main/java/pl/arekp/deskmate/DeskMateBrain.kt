@@ -106,7 +106,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     /** Słowo budzące (modele w assets/wake) – tworzone raz, przy pierwszym nasłuchu (poza wątkiem głównym). */
     private val wakeDetector: WakeWordDetector? by lazy { WakeWordDetector.create(activity) }
 
-    /** Mikrofon w spoczynku: głośność (zaczynasz mówić, patrząc na robota) + słowo budzące „DeskMate”. */
+    /** Mikrofon w spoczynku: głośność (zaczynasz mówić, patrząc na robota) + słowo budzące „Alfred”. */
     private val ear = AmbientEar(
         wake = { if (settings.wakeWord) wakeDetector else null },
         onSpeech = {

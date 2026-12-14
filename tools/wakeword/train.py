@@ -1,7 +1,7 @@
-"""Trening słowa budzącego „DeskMate” (opis: README.md).
+"""Trening słowa budzącego „Alfred” / „Alfredzie” (opis: README.md).
 
 Wynik:
-  android/app/src/main/assets/wake/deskmate.json        – wagi klasyfikatora + próg + przykład testowy
+  android/app/src/main/assets/wake/slowo_budzace.json   – wagi klasyfikatora + próg + przykład testowy
   android/app/src/main/assets/wake/melspectrogram.tflite – cechy openWakeWord (Apache 2.0)
   android/app/src/main/assets/wake/embedding_model.tflite
   tools/wakeword/raport.md                              – skuteczność i fałszywe alarmy
@@ -27,6 +27,7 @@ REPO = os.path.abspath(os.path.join(ROOT, "..", ".."))
 ASSETS = os.path.join(REPO, "android", "app", "src", "main", "assets", "wake")
 CACHE = os.path.join(ROOT, ".cache")
 SR = 16000
+MODEL_FILE = "slowo_budzace.json"
 CLIP = 32000  # 2 s → dokładnie 16 odcisków openWakeWord
 
 HF = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/"
@@ -46,16 +47,19 @@ LIBRISPEECH = "https://www.openslr.org/resources/12/dev-clean.tar.gz"
 TARGET_FA_PER_HOUR = 0.5
 
 POSITIVE = {
-    "pl": ["Deskmejt", "Desk mejt", "Deskmejt!", "Deskmejt?", "Deskmejt.", "Hej, deskmejt", "Hej deskmejt!", "Deskmejcie"],
-    "en": ["DeskMate", "Desk mate", "Deskmate!", "Deskmate?", "Hey, DeskMate", "Hey Deskmate!", "DeskMate."],
+    # Słowo musi kończyć wypowiedź (detektor patrzy na ostatnie ~1,3 s)
+    "pl": ["Alfred", "Alfred!", "Alfred?", "Alfred.", "Alfredzie", "Alfredzie!", "Alfredzie?", "Alfredzie.",
+           "Hej, Alfred", "Hej Alfredzie!", "Słuchaj, Alfredzie", "Halo, Alfred", "No, Alfredzie"],
+    "en": ["Alfred", "Alfred!", "Alfred?", "Hey, Alfred", "Hey Alfred!"],
 }
 # Słowa podobne – twarde negatywy
 CONFUSABLE = {
-    "pl": ["deska", "desce", "deskę", "deskorolka", "mejl", "mejla", "Mateusz", "mate", "maty", "test", "testy", "deszcz",
-           "dzieci", "desktop", "dekstop", "dzisiaj", "teściowa", "Mietek", "meta", "dość", "deser", "deski mają",
-           "wyślij mejla", "dzięki mate", "masz", "mamy", "deklaracja", "dekret", "Desmond", "este", "este mate"],
-    "en": ["desk", "mate", "make", "desktop", "test", "this mate", "desk lamp", "dismay", "estimate", "deck mate",
-           "best mate", "classmate", "checkmate", "desk chair", "my mate", "the desk", "this make", "dismayed"],
+    "pl": ["Alfa", "alfabet", "Albert", "Albercie", "Alberta", "Alfons", "Alfonsie", "Fred", "Fredek", "Fredzia",
+           "Manfred", "Manfredzie", "Alicja", "Alicjo", "afera", "arena", "elf", "elfie", "wafel", "alergia", "Alfa Romeo",
+           "frez", "alfabetycznie", "Adam", "Adamie", "Alek", "Aleksie", "Halo", "Al", "olej", "Olaf", "Olafie",
+           "w porządku", "wszystko", "Ala", "Alu", "Edward", "Edwardzie", "Wilfried", "Gotfryd", "Zygfryd", "Zygfrydzie"],
+    "en": ["Albert", "alpha", "Fred", "Manfred", "Wilfred", "all fed", "afraid", "Alfie", "offered", "already",
+           "Alfredo", "alfresco", "Al", "elf", "Elfred", "always", "Alvin", "Alfa Romeo", "half read", "all right"],
 }
 PL_WORDS = """jak co gdzie kiedy dlaczego dobrze dzień dobry dziękuję proszę tak nie może jutro dzisiaj wczoraj teraz
 zaraz potem wieczorem rano kawa herbata obiad kolacja śniadanie praca komputer telefon ekran okno drzwi pokój kuchnia
@@ -409,7 +413,7 @@ def main():
         layers.append({"w": np.round(w, 5).tolist(), "b": np.round(b, 5).tolist(), "act": "none" if last else "relu"})
     sample = Xva[np.argmax(yva == 1)]
     model = {
-        "name": "deskmate",
+        "name": "alfred",
         "threshold": round(thr, 4),
         "min_frames": int(min_frames),
         "mean": np.round(scaler.mean_, 6).tolist(),
@@ -428,7 +432,7 @@ def main():
             "voices": names, "openwakeword": openwakeword.__version__ if hasattr(openwakeword, "__version__") else "",
         },
     }
-    with open(os.path.join(ASSETS, "deskmate.json"), "w") as f:
+    with open(os.path.join(ASSETS, MODEL_FILE), "w") as f:
         json.dump(model, f, separators=(",", ":"))
 
     res = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
@@ -448,10 +452,11 @@ def main():
 - Pozytywne w strumieniu (odłożone, syntetyczne głosy): wykryte **{recall:.1%}**
 - Fałszywe alarmy na prawdziwej mowie (LibriSpeech, {real_hours:.1f} h, mówcy spoza treningu): **{fa_hour:.2f} na godzinę** (cel ≤ {TARGET_FA_PER_HOUR})
 - Odłożone okna negatywne powyżej progu: {far:.3%}
-- Rozmiar: deskmate.json {os.path.getsize(os.path.join(ASSETS, "deskmate.json")) // 1024} KB
+- Słowo: „Alfred” / „Alfredzie”
+- Rozmiar: {MODEL_FILE} {os.path.getsize(os.path.join(ASSETS, MODEL_FILE)) // 1024} KB
 
 Model jest trenowany na syntetycznych głosach. Prawdziwy test to robot na biurku: jeśli budzi się sam
-– podnieś `threshold` w `deskmate.json`; jeśli Cię nie słyszy – obniż go albo dodaj nagrania do `nagrania/`.
+– podnieś `threshold` w `{MODEL_FILE}`; jeśli Cię nie słyszy – obniż go albo dodaj nagrania do `nagrania/`.
 """)
 
     log("gotowe")

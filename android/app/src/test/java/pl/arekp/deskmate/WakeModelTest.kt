@@ -24,7 +24,7 @@ class WakeModelTest {
     @Test
     fun trainedModel_reproducesPythonScore() {
         // Plik z treningu (tools/wakeword/train.py) zawiera przykład wejścia i wynik policzony w Pythonie
-        val f = File("src/main/assets/wake/deskmate.json")
+        val f = File("src/main/assets/wake/slowo_budzace.json")
         if (!f.exists()) return // model jeszcze niewytrenowany
         val text = f.readText()
         val m = WakeModel.fromJson(text)

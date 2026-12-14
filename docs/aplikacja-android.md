@@ -66,7 +66,7 @@ Uprawnienia: `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` (głośnik w tryb
 | `voice/live/LiveProtocol.kt` | wiadomości Live API (setup, audio, toolResponse, odczyt zdarzeń) – czysty JSON, testy w `LiveProtocolTest` | org.json |
 | `voice/live/LiveAudio.kt` | mikrofon 16 kHz (AEC, NS) i głośnik 24 kHz w trybie rozmowy (MODE_IN_COMMUNICATION) – da się przerwać robotowi | AudioRecord, AudioTrack |
 | `voice/AmbientEar.kt` | nasłuch w spoczynku – jeden mikrofon: głośność (zaczynasz mówić, patrząc na robota), słowo budzące, zapis od sygnału do połączenia z Live | `BargeInVad`, `WakeWordDetector` |
-| `voice/wake/WakeWordDetector.kt`, `WakeModel.kt` | słowo budzące „DeskMate”: melspektrogram + odciski openWakeWord (TFLite z Usług Google Play), klasyfikator w czystym Kotlinie; modele w `assets/wake` z treningu `tools/wakeword` | play-services-tflite |
+| `voice/wake/WakeWordDetector.kt`, `WakeModel.kt` | słowo budzące „Alfred” / „Alfredzie”: melspektrogram + odciski openWakeWord (TFLite z Usług Google Play), klasyfikator w czystym Kotlinie; modele w `assets/wake` z treningu `tools/wakeword` | play-services-tflite |
 | `voice/Speech.kt` | `listenOnce()` – jedna wypowiedź → tekst; `say()` – mówi i czeka na koniec | SpeechRecognizer, TextToSpeech |
 | `ai/Assistant.kt` | rozmowa: historia (20 wiadomości) we wspólnym formacie, **pętla narzędzi** (do 4 rund), wycofanie tury po błędzie | `LlmRouter` |
 | `ai/llm/LlmRouter.kt` | **router modeli**: kolejność wg trybu, automatyczne przełączanie przy limitach i błędach, „ławka kar” | dostawcy |
@@ -104,7 +104,7 @@ sleepWatcher()     ─► 60 s bez twarzy → G sleep + oczy SLEEPY
 ### 3.3a Rozmowa na żywo (Gemini Live, domyślnie)
 
 ```
- [czeka] – nasłuch w telefonie: słowo budzące „DeskMate” (zawsze, też we śnie) + głośność, gdy patrzysz na robota
+ [czeka] – nasłuch w telefonie: słowo budzące „Alfred” / „Alfredzie” (zawsze, też we śnie) + głośność, gdy patrzysz na robota
     │  sygnał: słowo budzące · dotknięcie · zaczynasz mówić, patrząc na robota
     ▼  (łączenie ~1 s – mikrofon nasłuchu zbiera, co mówisz; trafia do Gemini zaraz po połączeniu)
  [ROZMOWA] jeden WebSocket: mikrofon płynie na bieżąco, głos wraca od razu (usta w rytm głośności)
