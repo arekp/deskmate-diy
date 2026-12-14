@@ -36,10 +36,11 @@ jobs:
         with:
           gradle-version: "8.9"
       - name: Testy jednostkowe
-        run: gradle -p android testDebugUnitTest --no-daemon
+        # Maven Central czasem odpowiada 429 (limit zapytań) – jedno ponowienie po pauzie
+        run: gradle -p android testDebugUnitTest --no-daemon || (sleep 45 && gradle -p android testDebugUnitTest --no-daemon)
       - name: Budowanie APK (zoptymalizowany + zapasowy debug)
         run: |
-          gradle -p android assembleRelease assembleDebug --no-daemon
+          gradle -p android assembleRelease assembleDebug --no-daemon || (sleep 45 && gradle -p android assembleRelease assembleDebug --no-daemon)
           cp android/app/build/outputs/apk/release/app-release.apk deskmate-diy.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk deskmate-diy-debug.apk
           ls -la deskmate-diy*.apk
