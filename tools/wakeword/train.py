@@ -202,8 +202,9 @@ def finish(clip, rng):
     speech_rms = np.sqrt(np.mean(clip[np.abs(clip) > 0.01] ** 2)) if np.any(np.abs(clip) > 0.01) else 0.05
     snr = rng.uniform(5, 35)
     clip = clip + noise(len(clip), rng) * speech_rms / (10 ** (snr / 20))
-    # szeroki zakres głośności: telefon 1–2 m od mówiącego nagrywa dużo ciszej niż syntezator
-    gain = 10 ** (rng.uniform(-32, 2) / 20)
+    # Głośność jak w nagraniach syntezy. Szerszy zakres (−32 dB) psuł model: przy żadnym progu nie mieścił się
+    # w limicie fałszywych alarmów. Cichy mikrofon w telefonie wyrównuje WakeGain (AmbientEar.kt) – sprawdza to symulacja.
+    gain = 10 ** (rng.uniform(-14, 2) / 20)
     clip = np.clip(clip * gain / (np.max(np.abs(clip)) + 1e-9) * 0.8, -1, 1)
     return (clip * 32767).astype(np.int16)
 
