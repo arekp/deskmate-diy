@@ -1,0 +1,143 @@
+package pl.arekp.deskmate.voice
+
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import pl.arekp.deskmate.voice.wake.WakeWordDetector
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import kotlin.math.log10
+import kotlin.math.sqrt
+
+/**
+ * Nasłuch w spoczynku – jeden mikrofon do trzech rzeczy, wszystko w telefonie:
+ *  - wykrywacz głosu (głośność, [BargeInVad]) – gdy [vadEnabled], zgłasza [onSpeech],
+ *  - słowo budzące ([WakeWordDetector], gdy jest) – zgłasza [onWake],
+ *  - po słowie budzącym zbiera dalszy dźwięk ([takeCapture]), żeby „DeskMate, jaka pogoda?” powiedziane
+ *    jednym tchem dotarło do rozmowy w całości, zanim połączy się Gemini Live.
+ * Dźwięk nie jest zapisywany ani wysyłany poza rozmowę, o którą poprosiłeś słowem budzącym.
+ */
+class AmbientEar(
+    private val wake: () -> WakeWordDetector?,
+    private val onSpeech: () -> Unit,
+    private val onWake: () -> Unit,
+    private val onInfo: (key: String, value: String) -> Unit = { _, _ -> },
+) {
+    @Volatile var vadEnabled = false
+    @Volatile var wakeEnabled = true
+    @Volatile private var running = false
+    private var thread: Thread? = null
+    private val capture = ArrayList<ByteArray>()
+    @Volatile private var capturing = false
+
+    val isRunning: Boolean get() = running
+
+    /** Dźwięk zebrany od słowa budzącego (PCM 16 kHz, po 80 ms) – oddaje i kończy zbieranie. */
+    fun takeCapture(): List<ByteArray> = synchronized(capture) {
+        capturing = false
+        capture.toList().also { capture.clear() }
+    }
+
+    @SuppressLint("MissingPermission") // RECORD_AUDIO sprawdza MainActivity
+    fun start() {
+        if (running) return
+        val rate = 16_000
+        val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val record = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, rate / 2),
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+        }.getOrNull() ?: run {
+            onInfo("Nasłuch", "mikrofon niedostępny")
+            return
+        }
+        val ns = if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } else null
+        running = true
+        thread = Thread({
+            val detector = if (wakeEnabled) wake() else null
+            detector?.reset()
+            val vad = BargeInVad()
+            val frame = ShortArray(WakeWordDetector.CHUNK) // 80 ms
+            var lastInfo = 0L
+            var lastFire = 0L
+            try {
+                record.startRecording()
+                while (running) {
+                    val n = record.read(frame, 0, frame.size)
+                    if (n <= 0) continue
+                    val now = SystemClock.uptimeMillis()
+                    // Wykrywacz głosu liczy na ramki po 20 ms
+                    var loudest = -120f
+                    for (part in 0 until 4) {
+                        val from = part * n / 4
+                        val to = (part + 1) * n / 4
+                        if (to <= from) continue
+                        var sum = 0.0
+                        for (i in from until to) sum += frame[i].toDouble() * frame[i]
+                        val db = (20 * log10(sqrt(sum / (to - from)) / 32768.0 + 1e-9)).toFloat()
+                        loudest = maxOf(loudest, db)
+                        if (vad.update(now - (3 - part) * 20L, db) && vadEnabled && now - lastFire > REARM_MS) {
+                            lastFire = now
+                            onSpeech()
+                        }
+                    }
+                    if (capturing) synchronized(capture) {
+                        if (capturing && capture.size < MAX_CAPTURE_CHUNKS) capture += toBytes(frame, n)
+                    }
+                    if (detector != null && wakeEnabled && !capturing) {
+                        val fired = runCatching { detector.feed(frame, n, now) }.getOrDefault(false)
+                        if (fired) {
+                            synchronized(capture) { capture.clear(); capturing = true }
+                            onWake()
+                        }
+                    }
+                    if (now - lastInfo > 500) {
+                        lastInfo = now
+                        onInfo(
+                            "Nasłuch",
+                            String.format(Locale.ROOT, "%.0f dB", loudest) +
+                                (if (detector != null) String.format(Locale.ROOT, ", słowo budzące %.2f", detector.lastScore) else ", bez słowa budzącego"),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                pl.arekp.deskmate.DiagLog.w(TAG, "Nasłuch", e)
+            } finally {
+                running = false
+                runCatching { record.stop() }
+                ns?.release()
+                record.release()
+            }
+        }, "ambient-ear").apply { start() }
+    }
+
+    fun requestStop() {
+        running = false
+    }
+
+    suspend fun stop() {
+        running = false
+        val t = thread ?: return
+        thread = null
+        withContext(Dispatchers.IO) { t.join(500) }
+    }
+
+    private fun toBytes(s: ShortArray, n: Int): ByteArray {
+        val b = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+        b.asShortBuffer().put(s, 0, n)
+        return b.array()
+    }
+
+    private companion object {
+        const val TAG = "AmbientEar"
+        const val REARM_MS = 2_000L
+        const val MAX_CAPTURE_CHUNKS = 100 // 8 s
+    }
+}

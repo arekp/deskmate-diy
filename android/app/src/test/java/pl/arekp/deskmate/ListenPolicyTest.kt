@@ -61,4 +61,13 @@ class ListenPolicyTest {
     fun asleep_noVoiceDetection() {
         assertFalse(p.wantsVoiceDetection(engaged = true, asleep = true))
     }
+
+    @Test
+    fun wakeWord_worksEvenAsleepAndNobodyLooking_andIsConsumed() {
+        val p = ListenPolicy()
+        p.onWakeWord()
+        assertEquals(Trigger.WAKE, p.next(0, someoneHere = false, engaged = false, asleep = true))
+        p.onListened()
+        assertEquals(null, p.next(0, someoneHere = false, engaged = false, asleep = true))
+    }
 }

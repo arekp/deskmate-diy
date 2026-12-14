@@ -91,6 +91,26 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_BARGE_IN2, false)
         set(v) = prefs.edit().putBoolean(KEY_BARGE_IN2, v).apply()
 
+    /** Rozmowa przez Gemini Live (głos na żywo); wyłączone = rozpoznawanie mowy → router modeli → synteza mowy. */
+    var liveVoice: Boolean
+        get() = prefs.getBoolean(KEY_LIVE, true)
+        set(v) = prefs.edit().putBoolean(KEY_LIVE, v).apply()
+
+    /** Model Gemini Live (gdy nie działa, aplikacja próbuje kolejnych – LiveModels). */
+    var liveModel: String
+        get() = read(KEY_LIVE_MODEL, pl.arekp.deskmate.voice.live.LiveModels.DEFAULT)
+        set(v) = write(KEY_LIVE_MODEL, v)
+
+    /** Głos Gemini Live. */
+    var liveVoiceName: String
+        get() = read(KEY_LIVE_VOICE, DEFAULT_LIVE_VOICE)
+        set(v) = write(KEY_LIVE_VOICE, v)
+
+    /** Słowo budzące („DeskMate”) – rozpoznawane w telefonie, bez wysyłania dźwięku. */
+    var wakeWord: Boolean
+        get() = prefs.getBoolean(KEY_WAKE, true)
+        set(v) = prefs.edit().putBoolean(KEY_WAKE, v).apply()
+
     /** Okienko z podglądem kamery („co widzę”) w prawym górnym rogu. */
     var showCameraPreview: Boolean
         get() = prefs.getBoolean(KEY_CAMERA_PIP, true)
@@ -156,6 +176,11 @@ class Settings(context: Context) {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
         const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
         const val STT_ON_DEVICE = "on_device"
+        const val DEFAULT_LIVE_VOICE = "Puck"
+        private const val KEY_LIVE = "liveVoice"
+        private const val KEY_LIVE_MODEL = "liveModel"
+        private const val KEY_LIVE_VOICE = "liveVoiceName"
+        private const val KEY_WAKE = "wakeWord"
         const val DEFAULT_LOG_REPO = "arekp/deskmate-logs"
 
         private const val KEY_MODE = "routerMode"
