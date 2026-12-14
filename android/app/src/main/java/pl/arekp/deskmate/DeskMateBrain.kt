@@ -103,12 +103,26 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     @Volatile private var interruptRequest: CompletableDeferred<String>? = null
     /** Kiedy słuchać: dotyk, przerwanie, jedno dopytanie po odpowiedzi albo głos, gdy patrzysz na robota. */
     private val policy = ListenPolicy()
-    /** Słowo budzące (modele w assets/wake) – tworzone raz, przy pierwszym nasłuchu (poza wątkiem głównym). */
-    private val wakeDetector: WakeWordDetector? by lazy { WakeWordDetector.create(activity) }
+    /**
+     * Słowo budzące (modele w assets/wake) – tworzone przy pierwszym nasłuchu (poza wątkiem głównym).
+     * Gdy się nie uda (np. Usługi Google Play jeszcze pobierają TFLite), nasłuch spróbuje znów za minutę.
+     */
+    @Volatile private var wakeDetectorReady: WakeWordDetector? = null
+    private fun wakeDetector(): WakeWordDetector? {
+        wakeDetectorReady?.let { return it }
+        synchronized(this) {
+            wakeDetectorReady?.let { return it }
+            val d = WakeWordDetector.create(activity)
+            wakeDetectorReady = d
+            if (d != null) event("Słowo budzące gotowe: „${Config.WAKE_PHRASE}”")
+            else event("Słowo budzące niedostępne – spróbuję za minutę (szczegóły w logach)")
+            return d
+        }
+    }
 
     /** Mikrofon w spoczynku: głośność (zaczynasz mówić, patrząc na robota) + słowo budzące „Alfred”. */
     private val ear = AmbientEar(
-        wake = { if (settings.wakeWord) wakeDetector else null },
+        wake = { if (settings.wakeWord) wakeDetector() else null },
         onSpeech = {
             policy.onVoice(SystemClock.uptimeMillis())
             _ui.update { it.copy(listening = true) } // natychmiastowa reakcja, zanim ruszy rozpoznawanie

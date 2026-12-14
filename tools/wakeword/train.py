@@ -202,7 +202,8 @@ def finish(clip, rng):
     speech_rms = np.sqrt(np.mean(clip[np.abs(clip) > 0.01] ** 2)) if np.any(np.abs(clip) > 0.01) else 0.05
     snr = rng.uniform(5, 35)
     clip = clip + noise(len(clip), rng) * speech_rms / (10 ** (snr / 20))
-    gain = 10 ** (rng.uniform(-14, 2) / 20)
+    # szeroki zakres głośności: telefon 1–2 m od mówiącego nagrywa dużo ciszej niż syntezator
+    gain = 10 ** (rng.uniform(-32, 2) / 20)
     clip = np.clip(clip * gain / (np.max(np.abs(clip)) + 1e-9) * 0.8, -1, 1)
     return (clip * 32767).astype(np.int16)
 
@@ -216,6 +217,85 @@ def load_recordings(folder):
                 continue
             out.append(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0)
     return out
+
+
+# --- symulacja telefonu ------------------------------------------------------------
+
+
+def simulate_phone(model, res_dir, streams, rng):
+    """Powtarza dokładnie to, co robi WakeWordDetector.kt (+ WakeGain z AmbientEar.kt), na modelach TFLite.
+
+    Wykrywa rozjazd między treningiem (ONNX, całe okna) a telefonem (TFLite, strumień) zanim trafi do APK.
+    """
+    try:
+        try:
+            from tflite_runtime.interpreter import Interpreter
+        except ImportError:
+            from ai_edge_litert.interpreter import Interpreter
+    except ImportError:
+        return "pominięta (brak środowiska TFLite)"
+    mel = Interpreter(model_path=os.path.join(res_dir, "melspectrogram.tflite"))
+    emb = Interpreter(model_path=os.path.join(res_dir, "embedding_model.tflite"))
+    emb.allocate_tensors()
+    layers = [(np.array(l["w"], np.float32), np.array(l["b"], np.float32), l["act"]) for l in model["layers"]]
+    mean, scale = np.array(model["mean"], np.float32), np.array(model["scale"], np.float32)
+    thr, k_need = model["threshold"], model["min_frames"]
+
+    def score(f):
+        x = (f - mean) / np.where(scale == 0, 1, scale)
+        for w, b, act in layers:
+            x = x @ w + b
+            if act == "relu":
+                x = np.maximum(x, 0)
+        return 1 / (1 + np.exp(-x[0]))
+
+    def run(audio, use_gain):
+        raw = np.zeros(0, np.int16)
+        mel_frames = [np.ones(32, np.float32)] * 76
+        embs, above, chunks = [], 0, 0
+        gain_db, peak_db = 0.0, -30.0
+        for c in range(0, len(audio) - 1279, 1280):
+            chunk = audio[c:c + 1280].astype(np.float32)
+            if use_gain:  # WakeGain: najgłośniejsza ramka 20 ms → wolne wzmocnienie do −18 dBFS
+                fdb = max(20 * np.log10(np.sqrt(np.mean(chunk[q:q + 320] ** 2)) / 32768 + 1e-9) for q in range(0, 1280, 320))
+                if fdb > -50:
+                    peak_db = peak_db + (fdb - peak_db) * (0.5 if fdb > peak_db else 0.02)
+                    want = min(max(-18 - peak_db, 0), 24)
+                    gain_db = want if want < gain_db else gain_db + (want - gain_db) * 0.05
+                chunk = np.clip(chunk * 10 ** (gain_db / 20), -32768, 32767)
+            raw = np.concatenate([raw, chunk.astype(np.int16)])[-4 * 1280:]
+            chunks += 1
+            if len(raw) < 1760:
+                continue
+            x = raw[-1760:].astype(np.float32)[None, :]
+            mel.resize_tensor_input(0, [1, 1760], strict=True)
+            mel.allocate_tensors()
+            mel.set_tensor(mel.get_input_details()[0]["index"], x)
+            mel.invoke()
+            out = mel.get_tensor(mel.get_output_details()[0]["index"])[0, 0]
+            mel_frames.extend(list(out / 10 + 2))
+            mel_frames = mel_frames[-120:]
+            e_in = np.array(mel_frames[-76:], np.float32)[None, :, :, None]
+            emb.set_tensor(emb.get_input_details()[0]["index"], e_in)
+            emb.invoke()
+            embs.append(emb.get_tensor(emb.get_output_details()[0]["index"])[0, 0, 0].copy())
+            embs = embs[-16:]
+            if len(embs) < 16 or chunks < 20:
+                continue
+            above = above + 1 if score(np.concatenate(embs)) >= thr else 0
+            if above >= k_need:
+                return True
+        return False
+
+    lead = np.zeros(SR * 2, np.int16)  # 2 s ciszy na rozbieg buforów
+    sample = streams[:150]
+    loud = np.mean([run(np.concatenate([lead, s]), True) for s in sample])
+    quiet_clips = [np.concatenate([lead, (s.astype(np.float32) * 10 ** (-24 / 20)).astype(np.int16)]) for s in sample]
+    quiet_raw = np.mean([run(q, False) for q in quiet_clips])
+    quiet_agc = np.mean([run(q, True) for q in quiet_clips])
+    msg = f"wykryte {loud:.0%}; nagrania ściszone o 24 dB: {quiet_raw:.0%} bez wzmocnienia, {quiet_agc:.0%} ze wzmocnieniem"
+    log("symulacja telefonu: " + msg)
+    return msg
 
 
 # --- główny przebieg -------------------------------------------------------------
@@ -436,6 +516,7 @@ def main():
         json.dump(model, f, separators=(",", ":"))
 
     res = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
+    phone = simulate_phone(model, res, pos_stream, rng)
     for name in ("melspectrogram.tflite", "embedding_model.tflite"):
         src = os.path.join(res, name)
         if not os.path.exists(src):
@@ -453,6 +534,7 @@ def main():
 - Fałszywe alarmy na prawdziwej mowie (LibriSpeech, {real_hours:.1f} h, mówcy spoza treningu): **{fa_hour:.2f} na godzinę** (cel ≤ {TARGET_FA_PER_HOUR})
 - Odłożone okna negatywne powyżej progu: {far:.3%}
 - Słowo: „Alfred” / „Alfredzie”
+- **Symulacja telefonu** (dokładnie jak aplikacja: TFLite, strumień co 80 ms, wzmocnienie jak w `WakeGain`): {phone}
 - Rozmiar: {MODEL_FILE} {os.path.getsize(os.path.join(ASSETS, MODEL_FILE)) // 1024} KB
 
 Model jest trenowany na syntetycznych głosach. Prawdziwy test to robot na biurku: jeśli budzi się sam

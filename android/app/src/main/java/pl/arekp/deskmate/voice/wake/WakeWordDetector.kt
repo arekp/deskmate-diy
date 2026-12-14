@@ -146,7 +146,7 @@ class WakeWordDetector private constructor(
                 DiagLog.i(TAG, "Brak modeli słowa budzącego w assets/wake – działam bez niego")
                 null
             } else {
-                Tasks.await(TfLite.initialize(context), 15, TimeUnit.SECONDS)
+                Tasks.await(TfLite.initialize(context), 60, TimeUnit.SECONDS) // 1. raz Usługi Google Play mogą pobierać moduł
                 val opts = InterpreterApi.Options().setRuntime(InterpreterApi.Options.TfLiteRuntime.FROM_SYSTEM_ONLY)
                 fun load(name: String): ByteBuffer {
                     val bytes = am.open("$ASSET_DIR/$name").use { it.readBytes() }
