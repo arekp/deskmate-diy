@@ -158,7 +158,15 @@ class DeskMateBrain(private val activity: ComponentActivity) {
                 tech("Poza", if (sc.handRaised) "ręka w górze" else if (sc.personPose) "sylwetka" else "")
             }
         }
-        scope.launch { robot.events.collect { if (it.startsWith("TOUCH")) onTouch() } }
+        scope.launch {
+            robot.events.collect { line ->
+                when {
+                    line.startsWith("A ") -> parsePose(line)?.let { (p, t) -> head.onActualPose(p, t) }
+                    line.startsWith("TOUCH") -> onTouch()
+                }
+            }
+        }
+        scope.launch { headLoop() }
         scope.launch {
             var wasConnected = false
             robot.state.collect { s ->
@@ -368,8 +376,23 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
     // --- Wzrok ---------------------------------------------------------------
 
+    /** Zachowania głowy, gdy człowieka nie widać (spojrzenie tam, gdzie poszedł; rozglądanie). */
+    private suspend fun headLoop() {
+        var lastMode = head.mode
+        while (scope.isActive) {
+            delay(100)
+            if (paused || asleep) continue
+            head.tick()
+            if (head.mode != lastMode) {
+                lastMode = head.mode
+                tech("Głowa", head.mode.label)
+            }
+        }
+    }
+
     private fun onFace(f: FaceObservation) {
         val now = SystemClock.uptimeMillis()
+        if (!f.present) head.onFace(f)
         if (f.present) {
             lastFaceAt = now
             if (faceSince == 0L) faceSince = now
@@ -602,6 +625,14 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     }
 
     private companion object {
+        /** „A 12.5 -3.0” → (12.5, -3.0); null przy błędzie. */
+        fun parsePose(line: String): Pair<Float, Float>? {
+            val parts = line.trim().split(' ')
+            if (parts.size < 3) return null
+            val p = parts[1].toFloatOrNull() ?: return null
+            val t = parts[2].toFloatOrNull() ?: return null
+            return p to t
+        }
         val LOGGED_TECH = setOf("STT", "TTS", "STT czas", "TTS czas", "LLM czas", "Słucham, bo", "Wzrok")
         val GREETINGS = listOf("Cześć!", "Hej, hej!", "O, cześć! Miło Cię widzieć.", "Witaj!")
         val GESTURE_NAMES = mapOf(

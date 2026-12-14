@@ -3,6 +3,7 @@
 #include "config.h"
 
 void Motion::begin() {
+  stillSince_ = millis();
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
   panServo_.setPeriodHertz(50);
@@ -16,12 +17,46 @@ void Motion::begin() {
 
 void Motion::update() {
   const uint32_t now = millis();
+  // Krok czasu z limitem – po dłuższej przerwie w loop() (np. zapis flash) bez skoku serwa.
+  const float dt = lastUpdate_ == 0 ? 0.0f : fminf((now - lastUpdate_) / 1000.0f, 0.05f);
+  lastUpdate_ = now;
+
+  if (following_) {
+    // Sprężyna bez przestrzelenia: co 20 ms część odległości, ale nie szybciej niż limit.
+    const float dp = base_.pan - current_.pan;
+    const float dtl = base_.tilt - current_.tilt;
+    const float dist = sqrtf(dp * dp + dtl * dtl);
+    if (dist < 0.05f) {
+      current_ = base_;
+      following_ = false;
+      stillSince_ = now;
+    } else if (dt > 0) {
+      float easing = cfg::FOLLOW_EASING;
+      float maxSpeed = followMaxSpeed_;
+      if (softStart_) {
+        // Po bezruchu: pierwsze ~400 ms łagodniej – bez szarpnięcia na starcie.
+        const float k = constrain((now - followStart_) / static_cast<float>(cfg::SOFT_START_MS), 0.0f, 1.0f);
+        easing *= 0.35f + 0.65f * k;
+        maxSpeed *= 0.35f + 0.65f * k;
+        if (k >= 1.0f) softStart_ = false;
+      }
+      float frac = 1.0f - powf(1.0f - easing, dt / 0.020f);
+      float step = dist * frac;
+      const float limit = maxSpeed * dt;
+      if (step > limit) step = limit;
+      current_.pan += dp / dist * step;
+      current_.tilt += dtl / dist * step;
+    }
+    write(current_);
+    if (following_) return;
+  }
 
   if (moving_) {
     const uint32_t elapsed = now - segStart_;
     if (elapsed >= segDur_) {
       current_ = to_;
       moving_ = false;
+      stillSince_ = now;
       holding_ = segHold_ > 0;
       holdStart_ = now;
     } else {
@@ -57,10 +92,20 @@ void Motion::lookAt(float pan, float tilt, uint16_t ms) {
   clearQueue();
   asleep_ = false;
   base_ = clamp({pan, tilt});
-  push({base_, ms, 0});
-  moving_ = false;  // przerwij bieżący segment – nowy startuje z aktualnej pozycji
+  moving_ = false;  // przerwij bieżący gest – sprężyna rusza z aktualnej pozycji
   holding_ = false;
-  startNext();
+  const uint32_t now = millis();
+  if (!following_) {
+    followStart_ = now;
+    softStart_ = now - stillSince_ > cfg::SOFT_START_AFTER_MS;
+  }
+  following_ = true;
+  // Prędkość z czasu: ~odległość / czas, z zapasem na hamowanie sprężyny; w granicach limitów.
+  const float dp = base_.pan - current_.pan;
+  const float dtl = base_.tilt - current_.tilt;
+  const float dist = sqrtf(dp * dp + dtl * dtl);
+  const float wanted = dist / (constrain(ms, 20, 5000) / 1000.0f) * 1.8f;
+  followMaxSpeed_ = constrain(wanted, cfg::FOLLOW_MIN_SPEED, cfg::FOLLOW_MAX_SPEED);
   markActivity();
 }
 
@@ -76,6 +121,7 @@ bool Motion::playGesture(String name) {
   };
 
   clearQueue();
+  following_ = false;
   if (name == "nod") {  // "tak"
     k(0, 12, 180);
     k(0, -6, 180);
@@ -130,6 +176,7 @@ bool Motion::push(const Keyframe& k) {
 
 void Motion::startNext() {
   if (qCount_ == 0) return;
+  following_ = false;
   const Keyframe k = queue_[qHead_];
   qHead_ = (qHead_ + 1) % QUEUE_LEN;
   qCount_--;
