@@ -487,9 +487,14 @@ class DeskMateBrain(private val activity: ComponentActivity) {
                 if (asleep) wakeUp()
             }
             if (useLive()) {
-                // Mikrofon nasłuchu działa dalej w trakcie łączenia (zbiera to, co mówisz po słowie budzącym)
-                if (trigger != ListenPolicy.Trigger.WAKE) ear.stop()
+                // Łączenie trwa ~1 s: mikrofon nasłuchu zbiera w tym czasie to, co mówisz (po słowie budzącym
+                // już zbiera; przy wykryciu głosu – razem z ostatnią sekundą, bo zacząłeś mówić przed sygnałem)
+                if (trigger != ListenPolicy.Trigger.WAKE) {
+                    if (!ear.isRunning) ear.start()
+                    ear.startCapture(includeRecent = trigger == ListenPolicy.Trigger.VOICE)
+                }
                 if (liveConversation(trigger)) continue
+                ear.takeCapture() // Live się nie połączył – nagranie niepotrzebne, nasłuch wraca do zwykłej pracy
             }
             ear.stop() // mikrofon musi być wolny dla rozpoznawania mowy
             converse(trigger)
@@ -577,8 +582,9 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         val outcome = try {
             session.run(
                 preRoll = {
-                    val pre = if (trigger == ListenPolicy.Trigger.WAKE) ear.takeCapture() else emptyList()
+                    val pre = ear.takeCapture()
                     ear.stop()
+                    if (pre.isNotEmpty()) tech("Nasłuch", "do rozmowy: ${pre.size * 80} ms nagrania sprzed połączenia")
                     pre
                 },
                 shouldEnd = { paused },

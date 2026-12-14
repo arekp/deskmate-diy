@@ -34,9 +34,21 @@ class AmbientEar(
     @Volatile private var running = false
     private var thread: Thread? = null
     private val capture = ArrayList<ByteArray>()
+    /** Ostatnie ~1,2 s dźwięku – przy wykryciu głosu początek wypowiedzi już był. */
+    private val recent = ArrayDeque<ByteArray>()
     @Volatile private var capturing = false
 
     val isRunning: Boolean get() = running
+
+    /**
+     * Zacznij zbierać dźwięk dla rozmowy, która właśnie się łączy (słowo budzące robi to samo).
+     * @param includeRecent dołącz ostatnią ~1,2 s (głos wykryty po początku wypowiedzi)
+     */
+    fun startCapture(includeRecent: Boolean) = synchronized(capture) {
+        capture.clear()
+        if (includeRecent) capture.addAll(recent)
+        capturing = true
+    }
 
     /** Dźwięk zebrany od słowa budzącego (PCM 16 kHz, po 80 ms) – oddaje i kończy zbieranie. */
     fun takeCapture(): List<ByteArray> = synchronized(capture) {
@@ -47,6 +59,7 @@ class AmbientEar(
     @SuppressLint("MissingPermission") // RECORD_AUDIO sprawdza MainActivity
     fun start() {
         if (running) return
+        synchronized(capture) { capturing = false; capture.clear(); recent.clear() }
         val rate = 16_000
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = runCatching {
@@ -88,8 +101,11 @@ class AmbientEar(
                             onSpeech()
                         }
                     }
-                    if (capturing) synchronized(capture) {
-                        if (capturing && capture.size < MAX_CAPTURE_CHUNKS) capture += toBytes(frame, n)
+                    val bytes = toBytes(frame, n)
+                    synchronized(capture) {
+                        if (capturing && capture.size < MAX_CAPTURE_CHUNKS) capture += bytes
+                        recent.addLast(bytes)
+                        while (recent.size > RECENT_CHUNKS) recent.removeFirst()
                     }
                     if (detector != null && wakeEnabled && !capturing) {
                         val fired = runCatching { detector.feed(frame, n, now) }.getOrDefault(false)
@@ -139,5 +155,6 @@ class AmbientEar(
         const val TAG = "AmbientEar"
         const val REARM_MS = 2_000L
         const val MAX_CAPTURE_CHUNKS = 100 // 8 s
+        const val RECENT_CHUNKS = 15       // 1,2 s
     }
 }
