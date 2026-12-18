@@ -74,12 +74,21 @@ class AmbientEar(
         val ns = if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } else null
         running = true
         thread = Thread({
-            val detector = if (wakeEnabled) wake() else null
+            var detector = if (wakeEnabled) wake() else null
+            var detectorTriedAt = SystemClock.uptimeMillis()
             detector?.reset()
             val vad = BargeInVad()
             val frame = ShortArray(WakeWordDetector.CHUNK) // 80 ms
+            val boosted = ShortArray(WakeWordDetector.CHUNK)
+            val agc = WakeGain()
             var lastInfo = 0L
             var lastFire = 0L
+            var feedErrors = 0
+            // Diagnostyka: najwyższy wynik słowa budzącego w każdej wypowiedzi (do logów – dobór progu)
+            var burstMax = 0f
+            var burstPeakDb = -120f
+            var burstFrames = 0
+            var quietFrames = 0
             try {
                 record.startRecording()
                 while (running) {
@@ -107,8 +116,47 @@ class AmbientEar(
                         recent.addLast(bytes)
                         while (recent.size > RECENT_CHUNKS) recent.removeFirst()
                     }
-                    if (detector != null && wakeEnabled && !capturing) {
-                        val fired = runCatching { detector.feed(frame, n, now) }.getOrDefault(false)
+                    if (detector == null && wakeEnabled && now - detectorTriedAt > RETRY_WAKE_MS) {
+                        // np. moduł TFLite w Usługach Google Play jeszcze się pobierał – spróbuj ponownie
+                        detectorTriedAt = now
+                        detector = wake()
+                        detector?.reset()
+                    }
+                    val det = detector
+                    if (det != null && wakeEnabled && !capturing) {
+                        // Cichy mikrofon (1–2 m od telefonu) podciągamy do poziomu, na którym model był uczony
+                        val gain = agc.update(loudest)
+                        for (i in 0 until n) boosted[i] = (frame[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
+                        val fired = try {
+                            det.feed(boosted, n, now)
+                        } catch (e: Exception) {
+                            feedErrors++
+                            if (feedErrors == 1 || feedErrors % 500 == 0) {
+                                pl.arekp.deskmate.DiagLog.e(TAG, "Słowo budzące: błąd analizy (×$feedErrors)", e)
+                                onInfo("Słowo budzące", "błąd: ${e.message ?: e.javaClass.simpleName}")
+                            }
+                            false
+                        }
+                        // wypowiedź = ramki głośniejsze niż szum; po 1 s ciszy zapis do logów
+                        if (loudest > SPEECH_DB) {
+                            burstFrames++
+                            quietFrames = 0
+                            burstMax = maxOf(burstMax, det.lastScore)
+                            burstPeakDb = maxOf(burstPeakDb, loudest)
+                        } else if (burstFrames > 0 && ++quietFrames > 12) {
+                            if (burstFrames >= 4) {
+                                pl.arekp.deskmate.DiagLog.i(
+                                    TAG,
+                                    String.format(
+                                        Locale.ROOT, "Wypowiedź %.1f s: słowo budzące maks. %.2f (próg %.2f), głośność %.0f dB, wzmocnienie ×%.1f",
+                                        burstFrames * 0.08f, burstMax, det.model.threshold, burstPeakDb, gain,
+                                    ),
+                                )
+                            }
+                            burstFrames = 0
+                            burstMax = 0f
+                            burstPeakDb = -120f
+                        }
                         if (fired) {
                             synchronized(capture) { capture.clear(); capturing = true }
                             onWake()
@@ -119,7 +167,8 @@ class AmbientEar(
                         onInfo(
                             "Nasłuch",
                             String.format(Locale.ROOT, "%.0f dB", loudest) +
-                                (if (detector != null) String.format(Locale.ROOT, ", słowo budzące %.2f", detector.lastScore) else ", bez słowa budzącego"),
+                                (detector?.let { String.format(Locale.ROOT, ", słowo budzące %.2f/%.2f ×%.1f", it.lastScore, it.model.threshold, agc.gain) }
+                                    ?: ", bez słowa budzącego"),
                         )
                     }
                 }
@@ -156,5 +205,38 @@ class AmbientEar(
         const val REARM_MS = 2_000L
         const val MAX_CAPTURE_CHUNKS = 100 // 8 s
         const val RECENT_CHUNKS = 15       // 1,2 s
+        const val RETRY_WAKE_MS = 60_000L
+        const val SPEECH_DB = -45f
     }
 }
+
+/**
+ * Wolna automatyczna regulacja wzmocnienia dla słowa budzącego: głośniejsze fragmenty (mowa) mają mieć
+ * najgłośniejsze ramki ok. −18 dBFS (RMS) – jak w nagraniach treningowych. Wzmocnienie rośnie powoli (≤ +24 dB), spada szybko,
+ * a w ciszy się nie zmienia (żeby nie pompować szumu).
+ */
+internal class WakeGain {
+    var gain = 1f
+        private set
+    private var peakDb = -30f
+
+    /** [frameDb] – najgłośniejsza ramka 20 ms w tym kawałku 80 ms (dBFS, przed wzmocnieniem). */
+    fun update(frameDb: Float): Float {
+        if (frameDb > SPEECH_FLOOR_DB) {
+            // szczyt mowy: szybko w górę, powoli w dół
+            peakDb = if (frameDb > peakDb) peakDb + (frameDb - peakDb) * 0.5f else peakDb + (frameDb - peakDb) * 0.02f
+            val wantedDb = (TARGET_DB - peakDb).coerceIn(0f, MAX_GAIN_DB)
+            val current = 20f * kotlin.math.log10(gain)
+            val next = if (wantedDb < current) wantedDb else current + (wantedDb - current) * 0.05f
+            gain = Math.pow(10.0, next / 20.0).toFloat()
+        }
+        return gain
+    }
+
+    companion object {
+        const val TARGET_DB = -18f // RMS najgłośniejszych ramek 20 ms mowy w nagraniach treningowych
+        const val MAX_GAIN_DB = 24f
+        const val SPEECH_FLOOR_DB = -50f
+    }
+}
+
