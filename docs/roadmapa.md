@@ -1,5 +1,7 @@
 # Roadmapa
 
+[Alfred – specyfikacja i plan rozbudowy o funkcje Orbit](./alfred-orbit.md) – stan na `4aa5e6d`, zależności, zakres pierwszego wydania i testy odbiorowe. Poniższa lista wersji to wcześniejsze propozycje, nie audyt aktualnego kodu.
+
 Kolejność proponowana – od rzeczy, które najbardziej poprawiają codzienne używanie.
 
 ## v0.2 – solidne podstawy

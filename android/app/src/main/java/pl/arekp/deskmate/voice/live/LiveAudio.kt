@@ -48,6 +48,7 @@ class LiveMicrophone {
         val t = Thread({
             val samples = ShortArray(rate / 20) // 50 ms
             try {
+                if (worker !== Thread.currentThread()) return@Thread
                 rec.startRecording()
                 while (worker === Thread.currentThread()) {
                     val n = rec.read(samples, 0, samples.size)

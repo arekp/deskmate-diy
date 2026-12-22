@@ -55,6 +55,7 @@ class BargeInMic(
             var lastInfo = 0L
             var lastFire = 0L
             try {
+                if (!running) return@Thread
                 record.startRecording()
                 while (running) {
                     val n = record.read(frame, 0, frame.size)

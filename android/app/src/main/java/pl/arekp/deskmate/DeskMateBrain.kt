@@ -5,6 +5,17 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import pl.arekp.deskmate.ai.ToolGate
+import pl.arekp.deskmate.media.PlayerDesk
+import pl.arekp.deskmate.people.People
+import pl.arekp.deskmate.personal.Memory
+import pl.arekp.deskmate.schedule.Agenda
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -87,10 +98,15 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     /** Kierunek spojrzenia oczu (−1..1) – osobno od [ui], bo zmienia się z każdą klatką. */
     val gaze: StateFlow<Offset> = _gaze.asStateFlow()
 
-    private val scope = activity.lifecycleScope
+    private val parent = activity.lifecycleScope.coroutineContext
+    private val scope = CoroutineScope(parent + SupervisorJob(parent[Job]))
+    val memory = Memory(activity)
+    val agenda = Agenda(activity, memory::owner, memory::cloud)
+    val player = PlayerDesk(activity)
+    val people = People(activity)
     private val robot = RobotLink(activity, scope)
     private val head = HeadController(profile) { robot.send(it) }
-    private val faces = FaceTracker(activity, activity)
+    private val faces = FaceTracker(activity, activity).also { it.people = people }
     private var beatSeq = 0L
     private val speech = Speech(
         activity, settings,
@@ -168,7 +184,15 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     private fun mcpToolsNow(): List<pl.arekp.deskmate.ai.AssistantTool> =
         if (HomeIntent.matches(currentQuestion) || homeTurnsLeft > 0) mcp.tools() else emptyList()
 
-    private val assistant = Assistant(router, { builtInTools + mcpToolsNow() }) { label ->
+    private fun gate() = ToolGate { scope.isActive && !paused && !Privacy.active(activity) }
+    @Volatile private var turn = gate()
+    private fun guarded(tools: List<AssistantTool>) = tools.map { tool ->
+        object : AssistantTool by tool {
+            override suspend fun run(input: org.json.JSONObject) = turn.guard(tool).run(input)
+        }
+    }
+
+    private val assistant = Assistant(router, { guarded(builtInTools + mcpToolsNow()) }) { label ->
         if (label != aiStatus && aiStatus.isNotBlank()) event("Model zmieniony na $label")
         aiStatus = label
         refreshStatus()
@@ -181,7 +205,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     private var started = false
 
     fun start() {
-        if (started) return
+        if (started || !scope.isActive || Privacy.active(activity)) return
         started = true
         speech.init()
         robot.start()
@@ -223,6 +247,44 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         scope.launch { sleepWatcher() }
         mcp.refresh()
         scope.launch { autoUploadWatcher() }
+        scope.launch { people.greeting.collect { if (canGreet()) greet(it) } }
+        scope.launch {
+            while (isActive) {
+                delay(60_000)
+                if (canGreet()) memory.suggestion()?.let { if (canGreet()) greet(it) }
+            }
+        }
+    }
+
+    private fun canGreet() = !paused && !asleep && !player.playing && live == null && !Privacy.active(activity) &&
+        !_ui.value.listening && !speech.speaking.value && _ui.value.ticker.activity == Activity.IDLE &&
+        faceEngaged(SystemClock.uptimeMillis())
+
+    private suspend fun greet(text: String) {
+        setActivity(Activity.SPEAKING)
+        player.conversation(true)
+        try {
+            setEmotion(Emotion.HAPPY, holdMs = 2400)
+            gesture("happy")
+            speech.say(text)
+        } finally {
+            player.conversation(false)
+            if (!paused) setActivity(Activity.IDLE)
+        }
+    }
+
+    fun forgetContext() {
+        assistant.reset()
+        currentQuestion = ""
+        liveHandle = null
+        liveHandleAt = 0L
+        turn = gate()
+        _ui.update { it.copy(caption = "", ticker = it.ticker.copy(heard = "")) }
+    }
+
+    fun enrollmentCamera(enabled: Boolean) {
+        if (!started || !paused) return
+        if (enabled && !Privacy.active(activity)) faces.start() else faces.pause()
     }
 
     private var conversationJob: Job? = null
@@ -248,7 +310,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
     /** Wyjście z ustawień: kamera i rozmowa wracają. */
     fun resume() {
-        if (!paused) return
+        if (!paused || !scope.isActive || Privacy.active(activity)) return
         paused = false
         faces.start()
         setActivity(Activity.IDLE)
@@ -257,12 +319,21 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         DiagLog.i("App", "Ustawienia zamknięte – robot wznowiony")
     }
 
+    private var stopped = false
     fun stop() {
+        if (stopped) return
+        stopped = true
+        paused = true
+        started = false
+        scope.cancel()
         ear.requestStop()
         live?.end("zamknięcie aplikacji")
-        robot.stop()
+        forgetContext()
+        player.close()
         faces.stop()
+        people.close()
         speech.shutdown()
+        robot.stop()
     }
 
     private fun refreshStatus() {
@@ -411,8 +482,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         WeatherTool { settings.homeCity },
         WebSearchTool({ settings.geminiKey }, { settings.geminiModel }),
         ScreenTool(settings),
-        // TODO: GmailTool, CalendarTool, SlackTool… – patrz docs/roadmapa.md
-    )
+    ) + memory.tools + agenda.tools + player.tools
 
     // --- Wzrok ---------------------------------------------------------------
 
@@ -476,7 +546,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
     }
 
     private suspend fun conversationLoop() {
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive && !paused && !Privacy.active(activity)) {
             val now = SystemClock.uptimeMillis()
             val engaged = faceEngaged(now)
             val someoneHere = now - lastFaceAt < 3_000
@@ -485,7 +555,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             if (trigger == null) {
                 // W spoczynku: głośność (gdy ktoś patrzy na robota) i słowo budzące (zawsze, jeśli włączone)
                 val wantVad = policy.wantsVoiceDetection(engaged, asleep) && !speech.speaking.value
-                val wantEar = !speech.speaking.value && (wantVad || settings.wakeWord)
+                val wantEar = !player.playing && !speech.speaking.value && (wantVad || settings.wakeWord)
                 ear.vadEnabled = wantVad
                 ear.wakeEnabled = settings.wakeWord
                 if (wantEar && !ear.isRunning) ear.start()
@@ -496,22 +566,35 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             }
 
             policy.onListened()
+            turn = gate()
             if (trigger == ListenPolicy.Trigger.WAKE) {
                 event("Usłyszałem swoje imię")
                 if (asleep) wakeUp()
             }
-            if (useLive()) {
-                // Łączenie trwa ~1 s: mikrofon nasłuchu zbiera w tym czasie to, co mówisz (po słowie budzącym
-                // już zbiera; przy wykryciu głosu – razem z ostatnią sekundą, bo zacząłeś mówić przed sygnałem)
-                if (trigger != ListenPolicy.Trigger.WAKE) {
-                    if (!ear.isRunning) ear.start()
-                    ear.startCapture(includeRecent = trigger == ListenPolicy.Trigger.VOICE)
+            player.conversation(true)
+            try {
+                if (useLive()) {
+                    // Podczas łączenia z Live zachowaj początek wypowiedzi.
+                    if (trigger != ListenPolicy.Trigger.WAKE) {
+                        if (!ear.isRunning) ear.start()
+                        ear.startCapture(includeRecent = trigger == ListenPolicy.Trigger.VOICE)
+                    }
+                    if (liveConversation(trigger)) continue
+                    ear.takeCapture()
                 }
-                if (liveConversation(trigger)) continue
-                ear.takeCapture() // Live się nie połączył – nagranie niepotrzebne, nasłuch wraca do zwykłej pracy
+                ear.stop()
+                converse(trigger)
+            } finally {
+                player.conversation(false)
             }
-            ear.stop() // mikrofon musi być wolny dla rozpoznawania mowy
-            converse(trigger)
+        }
+    }
+
+    private fun journal(question: String, answer: String) {
+        if (paused || Privacy.active(activity)) return
+        scope.launch(Dispatchers.IO) {
+            if (question.isNotBlank()) memory.journal("user", question)
+            if (answer.isNotBlank()) memory.journal("assistant", answer)
         }
     }
 
@@ -550,9 +633,8 @@ class DeskMateBrain(private val activity: ComponentActivity) {
                 _ui.update { it.copy(caption = said.toString().trim().takeLast(160)) }
             }
             override fun onTurnComplete() {
-                if (heard.isNotBlank() || said.isNotBlank()) {
-                    DiagLog.i("Rozmowa", "Live: „${heard.toString().trim().take(300)}” → „${said.toString().trim().take(400)}”")
-                }
+                journal(heard.toString().trim(), if (newTurn) "" else said.toString().trim())
+                turn = gate()
                 heard.clear()
                 newTurn = true
                 if (_ui.value.emotion == Emotion.LISTENING || _ui.value.emotion == Emotion.THINKING) setEmotion(Emotion.NEUTRAL)
@@ -587,7 +669,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             models = LiveModels.candidates(liveModelOk ?: settings.liveModel),
             voice = settings.liveVoiceName,
             systemPrompt = Config.livePrompt(whereIsPerson = head.whereIsPerson()),
-            tools = builtInTools + ExpressTool { _, _ -> } + mcp.tools(),
+            tools = guarded(builtInTools + ExpressTool { _, _ -> } + mcp.tools()),
             scope = scope,
             listener = listener,
         )
@@ -647,7 +729,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         _ui.update { it.copy(listening = false) }
         setActivity(Activity.IDLE)
 
-        DiagLog.i("Rozmowa", "Słuchanie (${trigger.label}) → ${if (heard.isNullOrBlank()) "cisza/brak" else "„$heard”"}")
+        DiagLog.i("Rozmowa", "Słuchanie (${trigger.label}) → ${if (heard.isNullOrBlank()) "cisza/brak" else "rozpoznano"}")
         if (heard.isNullOrBlank()) {
             // Cisza – NIE słuchamy od nowa; czekamy na nowy sygnał (głos, dotyk)
             setEmotion(Emotion.NEUTRAL)
@@ -661,6 +743,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
         // Polecenia i pytania obsługiwane lokalnie, bez modelu AI (od razu)
         if (VoiceCommands.isStop(heard)) {
+            player.stop()
             event("Zatrzymano")
             answerWasCut = false
             setEmotion(Emotion.NEUTRAL)
@@ -674,6 +757,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             return
         }
         VoiceCommands.localAnswer(heard)?.let { local ->
+            journal(heard, local)
             tech("LLM czas", "0 ms (odpowiedź lokalna)")
             setEmotion(Emotion.HAPPY, holdMs = 2000)
             _ui.update { it.copy(caption = local) }
@@ -689,12 +773,14 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         currentQuestion = heard
         val mcpCallsBefore = pl.arekp.deskmate.mcp.calls.get()
         val raw = assistant.ask(question)
+        currentCoroutineContext().ensureActive()
         // użył narzędzi domu → kolejne 2 wypowiedzi też z nimi („a teraz w kuchni”)
         homeTurnsLeft = if (pl.arekp.deskmate.mcp.calls.get() > mcpCallsBefore) 2 else (homeTurnsLeft - 1).coerceAtLeast(0)
         tech("LLM czas", "${SystemClock.uptimeMillis() - askedAt} ms")
-        DiagLog.i("Rozmowa", "Odpowiedź (${SystemClock.uptimeMillis() - askedAt} ms): ${raw.take(400)}")
+        DiagLog.i("Rozmowa", "Odpowiedź (${SystemClock.uptimeMillis() - askedAt} ms)")
         val expr = Expression.parse(ReasoningFilter.clean(raw))
         val answer = SpeechText.completeSentences(expr.text).ifBlank { "Hmm." }
+        journal(heard, answer)
         if (expr.emotion != null) setEmotion(expr.emotion, holdMs = 4000)
         else if (_ui.value.emotion == Emotion.THINKING) setEmotion(Emotion.NEUTRAL)
         expr.gesture?.let {
@@ -709,6 +795,7 @@ class DeskMateBrain(private val activity: ComponentActivity) {
 
     /** Ktoś macha – przywitaj się (najwyżej raz na [Config.WAVE_GREET_COOLDOWN_MS]). */
     private fun onWave() {
+        if (paused) return
         // Podczas mówienia machanie = przerwanie, ale dopiero po 1 s (żeby gest sprzed odpowiedzi nie uciął jej na starcie)
         if (interruptRequest != null) {
             if (SystemClock.uptimeMillis() - speakStartedAt > Config.WAVE_INTERRUPT_AFTER_MS) requestInterrupt("machanie")
@@ -769,10 +856,14 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             speech.stopSpeaking()
         }
         setActivity(Activity.SPEAKING)
-        speech.say(text)
-        interruptRequest = null
-        mic?.stop()
-        watcher.cancel()
+        try {
+            speech.say(text)
+        } finally {
+            interruptRequest = null
+            mic?.requestStop()
+            watcher.cancel()
+            mic?.stop()
+        }
         setActivity(Activity.IDLE)
         val interrupted = req.isCompleted
         if (interrupted) policy.onInterrupted() else policy.onAnswered(SystemClock.uptimeMillis())

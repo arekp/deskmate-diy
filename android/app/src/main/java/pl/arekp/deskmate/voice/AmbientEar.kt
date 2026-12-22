@@ -32,7 +32,7 @@ class AmbientEar(
     @Volatile var vadEnabled = false
     @Volatile var wakeEnabled = true
     @Volatile private var running = false
-    private var thread: Thread? = null
+    @Volatile private var thread: Thread? = null
     private val capture = ArrayList<ByteArray>()
     /** Ostatnie ~1,2 s dźwięku – przy wykryciu głosu początek wypowiedzi już był. */
     private val recent = ArrayDeque<ByteArray>()
@@ -58,7 +58,7 @@ class AmbientEar(
 
     @SuppressLint("MissingPermission") // RECORD_AUDIO sprawdza MainActivity
     fun start() {
-        if (running) return
+        if (running || thread?.isAlive == true) return
         synchronized(capture) { capturing = false; capture.clear(); recent.clear() }
         val rate = 16_000
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -90,6 +90,7 @@ class AmbientEar(
             var burstFrames = 0
             var quietFrames = 0
             try {
+                if (!running) return@Thread
                 record.startRecording()
                 while (running) {
                     val n = record.read(frame, 0, frame.size)
@@ -179,6 +180,7 @@ class AmbientEar(
                 runCatching { record.stop() }
                 ns?.release()
                 record.release()
+                synchronized(capture) { capturing = false; capture.clear(); recent.clear() }
             }
         }, "ambient-ear").apply { start() }
     }
@@ -190,7 +192,6 @@ class AmbientEar(
     suspend fun stop() {
         running = false
         val t = thread ?: return
-        thread = null
         withContext(Dispatchers.IO) { t.join(500) }
     }
 
