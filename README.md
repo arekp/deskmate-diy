@@ -12,39 +12,40 @@ Biurkowy robot-asystent, którego **mózgiem jest Twój telefon z Androidem**, a
 | **Samsung Galaxy Z Fold8 Ultra** | rozłożony (duży ekran 8") albo złożony (ekran 6,5") |
 | **Samsung Galaxy Z Flip6** | rozłożony poziomo; ładowanie bezprzewodowe tylko po złożeniu |
 
-Szczegóły, wymiary i dobór uchwytu: [docs/telefony.md](docs/telefony.md). Inny telefon z Androidem 8+ i BLE też zadziała (profil „GENERIC”).
+**Telefon testowy właściciela to S23 Ultra (SM-S918B)**. Aplikacja ma dla niego profil, ale kask `s23` jest przeznaczony dla zwykłego S23 i nie mieści Ultra. Inne telefony z Androidem 8+, BLE i przednią kamerą mogą próbować profilu `GENERIC`; gotowe APK jest tylko dla ARM64. Szczegóły: [telefony i uchwyty](docs/telefony.md).
 
 ## Jak to działa
 
 ```
  ┌──────────── TELEFON (mózg) ────────────┐
  │ oczy na ekranie   kamera → ML Kit (twarz)│
- │ mikrofon → mowa na tekst → model AI      │──── Internet ──▶ Messages API
- │ synteza mowy ← odpowiedź + emocje        │
+ │ mikrofon ↔ Gemini Live (głos)           │──── Internet ──▶ API modeli
+ │ albo STT → router modeli → TTS          │
  └───────────────┬─────────────────────────┘
                  │ Bluetooth LE (komendy tekstowe: "L 12 5 180", "G nod")
  ┌───────────────▼─────────────────────────┐
  │ ESP32: płynny ruch, gesty, "oddychanie"  │
  │ serwo PAN (obrót)   serwo TILT (pochył)  │
- │ czujnik dotyku      ładowarka Qi2 (5 V)  │
+ │ czujnik dotyku      ładowarka Anker Qi  │
  └──────────────────────────────────────────┘
 ```
 
 Więcej: [docs/aplikacja-android.md](docs/aplikacja-android.md) (oprogramowanie telefonu) · [docs/architektura.md](docs/architektura.md) · sterowanie głową: [docs/sterowanie-mocowaniem.md](docs/sterowanie-mocowaniem.md) · protokół: [docs/protokol-ble.md](docs/protokol-ble.md)
 
-## Co już działa w szkielecie (v0.1)
+## Co zawiera aplikacja
 
 - animowane oczy z mruganiem i emocjami (radość, smutek, ciekawość, zamyślenie, senność, zaskoczenie, słuchanie),
 - śledzenie twarzy kamerą (lokalnie, ML Kit) i obracanie głowy za użytkownikiem,
-- rozmowa głosowa po polsku **bez słowa-klucza**: patrzysz w robota → słucha,
+- rozmowa po polsku przez **Gemini Live** z przerywaniem wypowiedzi; wyzwalanie przez „Alfred”, dotyk ekranu lub głos przy spojrzeniu,
 - **router modeli AI**: Gemini (darmowy) → OpenRouter (darmowe) → Claude (płatny), automatyczne przełączanie przy limitach,
-- model językowy z narzędziami: emocje i gesty głową, aktualna data/godzina, „spójrz na mój ekran” (opcjonalny pomocnik na PC),
+- pogoda, wyszukiwanie, opis sceny i OCR z kamery, zrzuty ekranu przez opcjonalny pomocnik PC, narzędzia MCP (np. Home Assistant),
 - gesty serw: kiwanie, kręcenie głową, radość, smutek, ciekawość, sen/pobudka, mikro-ruchy w spoczynku,
 - zasypianie, gdy nikogo nie ma, i budzenie po zobaczeniu twarzy,
 - głaskanie (czujnik dotyku) → radość,
-- automatyczne rozpoznanie modelu telefonu (S23 / Fold8 Ultra / Flip6).
+- panel **Asystent**: szyfrowana pamięć z notatkami i opcjonalnym dziennikiem, hobby i rocznice, alarmy, kalendarz Androida, muzyka i radio HTTPS, tryb stacjonarny oraz powitania jednej osoby po imporcie modelu TFLite,
+- **Prywatność**: blokada kamery i mikrofonu niezależna od snu, z dostępem do lokalnej pamięci i alarmów.
 
-Plan dalszych prac (Gmail, kalendarz, tryb skupienia, ekran okładki Flipa…): [docs/roadmapa.md](docs/roadmapa.md).
+Pierwsza wersja funkcji asystenta wymaga jeszcze odbioru na telefonie. Szczegóły i dalsze prace: [roadmapa](docs/roadmapa.md).
 
 ## Struktura repozytorium
 
@@ -59,14 +60,14 @@ Plan dalszych prac (Gmail, kalendarz, tryb skupienia, ekran okładki Flipa…): 
 
 ## Instalacja aplikacji na telefonie
 
-Każda zmiana w gałęzi `main` jest automatycznie kompilowana i testowana, a gotowy plik APK trafia do zakładki Releases.
+GitHub Actions buduje APK na pushu i w PR. Artefakt `deskmate-diy-apk` jest w wynikach udanej kompilacji Androida. Publiczne **Releases** aktualizują się dopiero po udanym przebiegu na `main`, obejmującym także firmware i testy Pythona.
 
 1. Na telefonie otwórz: **https://github.com/arekp/deskmate-diy/releases/latest/download/deskmate-diy.apk**
 2. Pobierz plik i otwórz go. Android zapyta o zgodę na instalację z tego źródła (przeglądarki) – zezwól.
 3. Uruchom **DeskMate DIY**, nadaj uprawnienia (kamera, mikrofon, urządzenia w pobliżu).
 4. **Przytrzymaj palec na ekranie z oczami** → wpisz klucz **Gemini** (darmowy, aistudio.google.com) i/lub **OpenRouter** (darmowe modele) albo płatny klucz **Claude API** → Zapisz. Router sam wybiera dostępny model.
 
-Kolejne wersje instalują się jako aktualizacja (wspólny klucz podpisu testowego). To wersja testowa (debug) – nie do publikacji w sklepie.
+Domyślny APK to wersja zoptymalizowana przez R8; w Releases jest też `deskmate-diy-debug.apk`. Obie wersje używają wspólnego podpisu testowego, dzięki czemu kolejne wydania instalują się jako aktualizacja. Nie używać tego klucza do publikacji w sklepie.
 
 ## Szybki start
 

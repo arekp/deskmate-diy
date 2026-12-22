@@ -8,9 +8,9 @@ Zasilacz USB-C PD ──► PD trigger (12 V)
             ┌───────────┴─────────────┐
             ▼                         ▼
    Step-down 6 V / 3 A+        Step-down 5 V / 3 A
-   (tylko serwa)               (ESP32 + ładowarka Qi2)
-     │   │                        │          │
-     │   └─ 1000 µF ─┐            │          └─► USB-C krążka Qi2 *
+   (tylko serwa)               (ESP32)
+     │   │                        │
+     │   └─ 1000 µF ─┐            │
      ▼               ▼            ▼
   Serwo PAN       Serwo TILT    ESP32-S3 (pin 5V)
   sygnał ◄─ GPIO4  sygnał ◄─ GPIO5
@@ -19,7 +19,7 @@ Zasilacz USB-C PD ──► PD trigger (12 V)
   WSZYSTKIE GND połączone razem!
 ```
 
-\* Ładowarki Qi2 zwykle potrzebują zasilacza USB-C PD (np. 9 V) do pełnej mocy 15 W; przy samym 5 V naładują wolniej. Najprościej: zasilacz z **dwoma** gniazdami USB-C – jedno do krążka Qi2, drugie do PD triggera robota.
+Wybrany pad **Anker 313 A2503** ma wejście micro-USB i nie ma magnesów. Zasil go odpowiednim adapterem USB (QC 3.0 według doboru ładowarki), nie z pinów ESP32 ani z gałęzi serw. Przed drukiem sprawdź ładowanie z etui i pierścieniem. Szczegóły: [telefony i ładowanie](./telefony.md).
 
 ## Kolejność
 
@@ -27,7 +27,7 @@ Zasilacz USB-C PD ──► PD trigger (12 V)
 2. Podłącz ESP32 tylko przez USB komputera, wgraj firmware, sprawdź `P` → `PONG`.
 3. Podłącz serwa (bez ramion), zasilanie z przetwornicy, sygnały do GPIO. Sprawdź `H`, `G nod`.
 4. Załóż ramiona serw w pozycji środkowej (patrz kalibracja w [sterowanie-mocowaniem.md](sterowanie-mocowaniem.md)).
-5. Zamontuj mechanikę i krążek Qi2, potem telefon.
+5. Zamontuj mechanikę, pad Anker i osobną tarczę z magnesami. Telefon wkładaj dopiero po sprawdzeniu prześwitów i dopasowania uchwytu.
 
 ## Częste problemy
 

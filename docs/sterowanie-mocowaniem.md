@@ -1,13 +1,13 @@
 # Sterowanie mocowaniem (głową robota)
 
-Mocowanie to ruchoma „głowa”: płytka z magnetyczną ładowarką Qi2, do której przypinasz telefon, osadzona na dwóch osiach.
+Mocowanie to ruchoma głowa na dwóch osiach. Wybrany Anker 313 jest ładowarką Qi bez magnesów. Telefon podpiera półka, a dociska go osobny pierścień magnesów w kasku. Szczegóły mechaniki: [CAD](../hardware/cad/README.md).
 
 ```
           telefon (ekran = twarz)
          ┌──────────────────┐
          │   ◉        ◉     │
          └────────┬─────────┘
-          krążek Qi2 + płytka
+          pad Qi + uchwyt
                   │
          ┌────────┴────────┐   ← oś TILT (pochylenie góra/dół) – serwo w jarzmie
          │     jarzmo      │
@@ -20,25 +20,24 @@ Mocowanie to ruchoma „głowa”: płytka z magnetyczną ładowarką Qi2, do kt
 ## Trzy poziomy sterowania
 
 1. **Telefon decyduje, *gdzie* patrzeć** – śledzi twarz kamerą i wysyła docelowe kąty (`L pan tilt ms`) maksymalnie 10 razy na sekundę. Model językowy może zlecić gest (`G nod`).
-2. **ESP32 decyduje, *jak* się poruszyć** – planuje płynny ruch (krzywa easeInOutCubic), kolejkuje gesty i dodaje mikro-ruchy w spoczynku.
+2. **ESP32 decyduje, *jak* się poruszyć** – wygładza śledzenie do celu mechanizmem sprężyny, obsługuje klatki gestów i dodaje mikro-ruchy w spoczynku.
 3. **Serwa wykonują ruch** – sygnał PWM 50 Hz, 500–2500 µs.
 
 Dzięki temu podziałowi ruch jest płynny nawet przy chwilowych opóźnieniach Bluetooth, a gesty działają też bez telefonu (np. z konsoli `tools/ble_console.py`).
 
 ## Śledzenie twarzy (pętla sprzężenia zwrotnego)
 
-Kamera porusza się razem z głową, więc nie liczymy pozycji absolutnej – tylko korygujemy błąd:
+Kamera porusza się z głową. `HeadController` dodaje odchyłkę w kadrze do bieżącej pozy z firmware i wyznacza bezwzględny cel, zamiast sumować kolejne poprawki:
 
 ```
-błąd_pan  = x_twarzy (-1..1) × (poziome pole widzenia kamery / 2)
-pan      += błąd_pan × TRACK_GAIN          (domyślnie 0,35)
+cel_pan = bieżący_pan + odchyłka_kątowa_twarzy_w_kadrze
 ```
 
-- **Strefa martwa** 2,5° – głowa nie drga przy drobnych ruchach twarzy.
+- **Histereza**: małe przesunięcia obsługują oczy; PAN zaczyna ruch przy odchyłce 9° (13° dla odległej twarzy), TILT przy 7° (10° dla odległej).
 - **Pauza po geście** 1,8 s – śledzenie nie przerywa kiwnięcia głową.
 - Pole widzenia kamery bierzemy z profilu telefonu (`DeviceProfile.kt`).
 - Jeśli głowa **ucieka** od twarzy zamiast za nią podążać – ustaw `invertPan` / `invertTilt` w profilu telefonu albo `PAN_INVERT` w firmware.
-- Jeśli **oscyluje** (przestrzeliwuje w lewo i prawo) – zmniejsz `TRACK_GAIN`; jeśli jest **ospała** – zwiększ.
+- Przy oscylacji sprawdź ustawienie osi, raport `A pan tilt`, pole widzenia i progi w `HeadController.kt`. Firmware raportuje pozycję zadaną serwom, nie pomiar fizycznego kąta.
 
 ## Komendy
 
@@ -46,7 +45,7 @@ Pełna specyfikacja: [protokol-ble.md](protokol-ble.md). Najważniejsze:
 
 | Komenda | Działanie |
 |---|---|
-| `L 20 -5 300` | spójrz 20° w prawo, 5° w dół, ruch trwa 300 ms |
+| `L 20 -5 300` | spójrz 20° w prawo, 5° w dół; 300 ms to orientacyjny czas dojścia |
 | `G nod` / `G shake` | tak / nie |
 | `G happy` `G sad` `G curious` | gesty emocji |
 | `G sleep` / `G wake` | zaśnij (głowa opada) / obudź się |
@@ -72,7 +71,7 @@ Najtrudniej ma oś **TILT**: telefon jest wysunięty przed oś obrotu, więc ser
 | Flip6 (≈187 g) | ≈ 290 g | MG996R / DS3218 |
 | Fold8 Ultra rozłożony (≈215 g, szeroki) | ≈ 320 g | **MG996R / DS3218 lub mocniejsze** |
 
-\* telefon + etui magnetyczne (~40 g) + krążek Qi2 i płytka (~60 g). Wartości orientacyjne – zważ swój zestaw.
+\* Wartości w tabeli są wstępnymi szacunkami, nie pomiarami gotowego kasku. Sam Anker waży ok. 67 g. Przed doborem serwa zważ całą ruchomą głowę z uchwytem, ładowarką, telefonem i etui oraz sprawdź środek ciężkości.
 
 Zasady, które robią największą różnicę:
 

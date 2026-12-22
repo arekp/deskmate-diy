@@ -1,12 +1,12 @@
 # Alfred – specyfikacja i plan rozbudowy o funkcje Orbit
 
-**Baza:** `arekp/deskmate-diy`, `main`, `4aa5e6d`. **Status:** A1–B5 mają pierwszą implementację, jeszcze bez odbioru na urządzeniu. Pozostałe etapy są planem. [Instrukcja obsługi](./aplikacja-android.md).
+**Stan:** `main`, `f5b8b0c` ([build 86](https://github.com/arekp/deskmate-diy/releases/tag/build-86)). A1–B5 mają pierwszą implementację, jeszcze bez odbioru na urządzeniu. C1–D4 pozostają planem. [Instrukcja obsługi i aktualna implementacja](./aplikacja-android.md).
 
 **Różnice względem docelowej specyfikacji:** pamięć korzysta z SQLiteOpenHelper i Android Keystore zamiast Room. Agenda zapisuje alarmy w prywatnym pliku aplikacji poza backupem, bez dodatkowego szyfrowania. `ToolGate` rozpoznaje identyczne zapisy w ramach jednej tury w RAM; nie zapewnia transakcyjnej deduplikacji po restarcie procesu. Rozpoznawanie obsługuje jeden profil i wymaga własnego modelu oraz kalibracji. Pełne potwierdzenie zwolnienia czujników, dostarczania alarmów i autostartu wymaga testów na telefonie.
 
 **Pierwsze wydanie:** użytkownik może wyłączyć kamerę i mikrofon, zapisać i usunąć notatkę, sprawdzić, co Alfred pamięta, oraz ustawić przypomnienie, które przetrwa restart. Nie wymaga nowego firmware, rozpoznawania osób ani konta Google. Obsługa z ekranu działa bez internetu; rozmowa głosowa nadal zależy od dostępności usług.
 
-## Co wykorzystujemy z obecnej wersji
+## Punkt wyjścia projektu (`4aa5e6d`)
 
 Ścieżki kodu Androida poniżej są względem [pakietu aplikacji](../android/app/src/main/java/pl/arekp/deskmate/).
 
@@ -15,12 +15,14 @@
 | `DeskMateBrain.kt` składa narzędzia wbudowane i MCP. `ai/Assistant.kt` i `voice/live/LiveSession.kt` osobno wywołują `tool.run(call.args)`. | Zachować `AssistantTool`, Gemini Live i router zapasowy. W obu ścieżkach sprawdzać dostęp tuż przed wykonaniem, nie tylko przy budowaniu listy. |
 | `Assistant.history` jest listą w RAM. Wznowienie Live nie daje użytkownikowi edytowalnego archiwum. | Oddzielić kontekst bieżącej sesji, jawne fakty, notatki i opcjonalny dziennik. |
 | Podczas snu nadal możliwy jest nasłuch słowa budzącego. `vision/FaceTracker.kt` wiąże CameraX z cyklem życia. | Prywatność musi blokować ponowne otwarcie urządzeń, nie tylko wygaszać oczy. Śledzenie twarzy nie ustala tożsamości. |
-| W [manifeście](../android/app/src/main/AndroidManifest.xml) nie ma uprawnień do kalendarza ani odbioru startu systemu. | Dodawać uprawnienia etapami. Odmowa nie może blokować podstawowej rozmowy. |
+| Pierwotnie brakowało uprawnień kalendarza i zdarzeń startu. | Manifest zawiera już `READ_CALENDAR`, `RECEIVE_BOOT_COMPLETED`, `POST_NOTIFICATIONS` i `SCHEDULE_EXACT_ALARM`. |
 | [Motion.cpp](../firmware/src/Motion.cpp) steruje PAN/TILT. [Protokół BLE](./protokol-ble.md) przewiduje krótkie komendy tekstowe. | Nie zmieniać znaczenia `L`, `S` ani istniejących UUID. Nowe możliwości negocjować; OTA potrzebuje osobnego kanału danych. |
 
 Rozwijamy [architekturę agenta](./agent-architektura.md) bez uzależniania pierwszego wydania od systemu skilli. Nazwy nowych narzędzi i limity poniżej są propozycjami.
 
-## Pierwsze wydanie – kolejność zmian
+## A1–A4: wymagania docelowe i przypadki odbiorowe
+
+Poniższe punkty opisują wymagania, a nie gwarancje aktualnej implementacji. W szczególności test odłączenia czujników i deduplikacji po zerwaniu Live nie jest zastępowany przez udaną kompilację.
 
 ### A1. Prywatność i kontrola narzędzi
 
@@ -70,7 +72,7 @@ Wspólny wykonawca sprawdza parametry, profil, zgodę i aktualny stan prywatnoś
 
 **Warunek wydania:** zasymulować zerwanie Live po zapisie, przed odpowiedzią. Po przełączeniu jest jeden rekord i jeden alarm. Odmowa, brak uprawnienia, błędne dane i niedostępna usługa dają rozróżnialne błędy, nigdy komunikat „gotowe”. Sprawdzić też istniejące narzędzia MCP, pogodę, gesty i wybudzanie po wyjściu z prywatności.
 
-## Kolejne etapy – niezależne zadania i warunki odbioru
+## B1–B5: zakres do odbioru; C1–D1: plan
 
 | Zadanie i zależność | Zakres implementacji | Odbiór |
 |---|---|---|
@@ -86,7 +88,7 @@ Wspólny wykonawca sprawdza parametry, profil, zgodę i aktualny stan prywatnoś
 ## Firmware – osobna ścieżka, niezależna od wydania Androida
 
 1. **D2 – zgodność BLE.** Dodać zapytanie o wersję i obsługiwane rozszerzenia. Brak odpowiedzi lub nieznana komenda oznacza wyłącznie PAN/TILT bez OTA. Zaktualizować razem firmware, Androida, [konsolę](../tools/ble_console.py) i [opis protokołu](./protokol-ble.md). Sprawdzić obie kombinacje starego i nowego klienta z firmware.
-2. **D3 – OTA przez Bluetooth po D2.** Dla obu wariantów z [PlatformIO](../firmware/platformio.ini) sprawdzić rozmiar flash, układ dwóch partycji aplikacji i obsługę wycofania przez bootloader. Jeśli potrzebna jest zmiana partycji lub bootloadera, pierwsza instalacja przez USB. Dopiero potem udostępnić OTA.
+2. **D3 – OTA przez Bluetooth po D2.** Dla każdego wspieranego wariantu z [PlatformIO](../firmware/platformio.ini) sprawdzić rozmiar flash, układ dwóch partycji aplikacji i obsługę wycofania przez bootloader. Jeśli potrzebna jest zmiana partycji lub bootloadera, pierwsza instalacja przez USB. Dopiero potem udostępnić OTA.
    - Sparowany telefon, potwierdzenie użytkownika, stabilne zasilanie, wstrzymane ruchy. Osobna usługa GATT: manifest z modelem płytki, wersją, rozmiarem i podpisem, porcje z numerem pozycji, potwierdzenia i postęp.
    - ESP32 sprawdza zgodność, integralność i podpis przed aktywacją. Zapis tylko do nieaktywnej partycji. Nowy obraz zatwierdza start po autotestach BLE i sterownika ruchu; po nieudanym starcie powrót do poprzedniej wersji.
    - **Odbiór:** odrzucenie złej płytki i niepoprawnego podpisu, rozłączenie w połowie transferu, zanik zasilania, nieudany autotest i poprawna aktualizacja. Bez sprawdzonego powrotu nie włączać OTA dla danej płytki.
@@ -94,6 +96,6 @@ Wspólny wykonawca sprawdza parametry, profil, zgodę i aktualny stan prywatnoś
 
 ## Realizacja i decyzje przed wdrożeniem
 
-- **Najpierw A1 → A2 → A3 → A4.** Każda zmiana obejmuje ekran, obsługę błędów i testy danego modułu. A4 integruje oba tryby rozmowy. Po A1 można równolegle sprawdzić media i Flip6, a D2 oraz dostępność API Orbit Desk od początku.
-- **Przed wydaniem:** uruchomić `testDebugUnitTest` i kompilację APK w istniejącym CI, sprawdzić aktualizację z poprzedniej wersji bez utraty ustawień, wykonać testy sprzętowe na S23 Ultra SM-S918B. Dla zmian firmware zbudować `esp32-s3` i `esp32dev`. Nie oznaczać zgodności z Flip6 ani Fold8 Ultra na podstawie testu S23 Ultra.
+- **Teraz:** przeprowadzić odbiór A1–B5, szczególnie prywatność, alarmy i fallback Live; prace nad Flip6, BLE i kontraktem Orbit Desk mogą być niezależne.
+- **Weryfikacja:** build 86 przeszedł CI. Sprawdzić aktualizację bez utraty ustawień i przeprowadzić testy sprzętowe na S23 Ultra SM-S918B. CI buduje firmware dla `esp32-s3`, `esp32dev` i `esp32-c3`. Nie oznaczać zgodności z Flip6 ani Fold8 Ultra na podstawie testu S23 Ultra.
 - **Do zatwierdzenia:** retencja dziennika i zakres danych dopuszczonych do chmury, zwykły telefon czy urządzenie dedykowane, dostępny interfejs Orbit Desk, kryteria jakości rozpoznawania osób, model płytki i sposób podpisywania wydań OTA. Brak decyzji o integracjach lub sprzęcie nie blokuje A1.
