@@ -158,7 +158,7 @@ class McpClient(
             }
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val call = HttpJson.client.newCall(req)
+        val call = clientFor(body).newCall(req)
         call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         call.execute().use { resp ->
             resp.header("Mcp-Session-Id")?.let { sessionId = it }
@@ -250,7 +250,7 @@ class McpClient(
         suspend fun post(body: JSONObject) = withContext(Dispatchers.IO) {
             val req = Request.Builder().url(postUrl).header("Content-Type", "application/json").auth()
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            val c = HttpJson.client.newCall(req)
+            val c = clientFor(body).newCall(req)
             c.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
             c.execute().use { resp ->
                 if (!resp.isSuccessful) throw McpException("SSE POST HTTP ${resp.code}: ${hintFor(resp.code)}", resp.code)
@@ -264,6 +264,10 @@ class McpClient(
 
     companion object {
         const val PROTOCOL_VERSION = "2025-06-18"
+
+        private val singleAttempt by lazy { HttpJson.client.newBuilder().retryOnConnectionFailure(false).build() }
+        private fun clientFor(body: JSONObject) =
+            if (body.optString("method") == "tools/call") singleAttempt else HttpJson.client
 
         fun hintFor(code: Int): String = when (code) {
             401, 403 -> "zły token albo brak uprawnień"

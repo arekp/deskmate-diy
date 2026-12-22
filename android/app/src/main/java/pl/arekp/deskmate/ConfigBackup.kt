@@ -39,6 +39,10 @@ object ConfigBackup {
         val s = root.optJSONObject("settings") ?: JSONObject()
         val types = root.optJSONObject("types") ?: JSONObject()
         return s.keys().asSequence().associateWith { k ->
+            if (k in setOf("allowGemini", "allowOpenRouter", "allowClaude", "blockPaidAi")) {
+                require(s.opt(k) is Boolean) { "Nieprawidłowe ograniczenie AI: $k" }
+                return@associateWith s.getBoolean(k)
+            }
             when (types.optString(k)) {
                 "b" -> s.optBoolean(k)
                 "i" -> s.optInt(k)

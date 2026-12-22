@@ -37,7 +37,7 @@ class WebSearchTool(
                 return ToolResult.text(googleViaGemini(query))
             } catch (e: ProviderException) {
                 googleError = e.detail.ifBlank { e.kind.name }
-                pl.arekp.deskmate.DiagLog.w("WebSearch", "Google przez Gemini (${geminiModel()}) nie zadziałał: ${e.message}")
+                pl.arekp.deskmate.DiagLog.w("WebSearch", "Google przez Gemini: ${e.kind}")
             }
         }
         // Bez klucza (albo gdy Google przez Gemini zawiódł): wiadomości z Google News + Wikipedia
@@ -91,8 +91,10 @@ class WebSearchTool(
             .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
             .put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
         return pl.arekp.deskmate.ai.llm.GeminiModels.withFallback(geminiModel()) { model ->
+            val key = geminiKey()
+            if (key.isBlank()) throw ProviderException(ProviderException.Kind.AUTH, "Gemini niedostępne")
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-            parseGrounded(HttpJson.post(url, mapOf("x-goog-api-key" to geminiKey()), body))
+            parseGrounded(HttpJson.post(url, mapOf("x-goog-api-key" to key), body))
         }.first
     }
 

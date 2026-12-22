@@ -128,8 +128,11 @@ class McpTool(
         calls.incrementAndGet()
         val r = client.callTool(remote.name, input)
         ToolResult.text(r.text, isError = r.isError)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
-        ToolResult.text("Serwer $name niedostępny: ${e.message}", isError = true)
+        DiagLog.w("MCP", "$name: nieznany wynik (${e.javaClass.simpleName})")
+        ToolResult.text("Nie znam wyniku operacji. Nie ponawiaj jej; sprawdź stan.", isError = true)
     }
 }
 
@@ -150,6 +153,7 @@ class McpManager(
 
     private val mutex = Mutex()
     @Volatile private var connected: List<McpTool> = emptyList()
+    @Volatile private var loadedConfigs: List<McpServerConfig> = emptyList()
     @Volatile var statuses: List<Status> = emptyList()
         private set
 
@@ -160,7 +164,7 @@ class McpManager(
         val now = System.currentTimeMillis()
         val missing = configs().any { it.enabled } && (statuses.isEmpty() || statuses.any { !it.ok })
         if (missing && now - lastRefreshAt > RETRY_MS && !mutex.isLocked) refresh()
-        return connected
+        return if (configs().filter { it.enabled } == loadedConfigs) connected else emptyList()
     }
 
     /** Łączy (ponownie) wszystkie włączone serwery – przy starcie i po zmianie ustawień. */
@@ -170,12 +174,15 @@ class McpManager(
             mutex.withLock {
                 val all = mutableListOf<McpTool>()
                 val st = mutableListOf<Status>()
-                for (c in configs().filter { it.enabled }) {
+                val requested = configs().filter { it.enabled }
+                for (c in requested) {
                     val r = load(c)
                     st += r.first
                     all += r.second
                 }
+                if (requested != configs().filter { it.enabled }) return@withLock
                 connected = all
+                loadedConfigs = requested
                 statuses = st
                 if (st.isNotEmpty()) onEvent("MCP: " + st.joinToString("; ") { it.text })
             }

@@ -15,6 +15,13 @@ Stan: `main` (`f5b8b0c`), [build 86](https://github.com/arekp/deskmate-diy/relea
 - [ ] Kalibracja rozpoznawania osoby dla wybranego modelu TFLite i test błędnych dopasowań.
 - [ ] Profile i uchwyty: pomiary S23 Ultra w etui i osobny profil CAD; weryfikacja Fold8 Ultra (kod, kamery po złożeniu i rozłożeniu) oraz Flip6.
 
+## Ujednolicenie Alfreda – przed nowymi integracjami
+
+Zakres i przypadki odbioru: [specyfikacja spójności Alfreda](./spojnosc-alfreda.md). To plan zmian, nie funkcje bieżącego wydania.
+
+- [ ] P0: wspólny kontekst i kontrola zapisów, następnie kontynuacja przerwanej rozmowy bez powtarzania operacji.
+- [ ] P1: zakres ustawień AI, zgodność modeli z zadaniem, wspólny katalog narzędzi, instrukcje i pomiar użycia.
+
 ## Dalsze prace
 
 - Android: Orbit Desk, Gmail i Slack, ekran zewnętrzny Flip6, Pomodoro, schowek PC ↔ robot i lokalne modele mowy/LLM.

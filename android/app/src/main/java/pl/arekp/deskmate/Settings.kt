@@ -2,6 +2,7 @@ package pl.arekp.deskmate
 
 import android.content.Context
 import pl.arekp.deskmate.ai.llm.LlmRouter
+import pl.arekp.deskmate.ai.llm.OpenRouterProvider
 
 /**
  * Ustawienia wpisywane w aplikacji (przytrzymaj palec na ekranie z oczami).
@@ -9,6 +10,33 @@ import pl.arekp.deskmate.ai.llm.LlmRouter
  */
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("deskmate", Context.MODE_PRIVATE)
+
+    data class AiPolicy(
+        val gemini: Boolean = true,
+        val openRouter: Boolean = true,
+        val claude: Boolean = true,
+        val blockPaid: Boolean = false,
+    ) {
+        // Sam dostęp do pakietu Gemini nie potwierdza taryfy konta (także Live i wyszukiwania).
+        fun allows(id: String, orModel: String): Boolean = when (id) {
+            "gemini" -> gemini && !blockPaid
+            "openrouter" -> openRouter && (!blockPaid || OpenRouterProvider.isFreeModel(orModel))
+            "claude" -> claude && !blockPaid
+            else -> false
+        }
+    }
+
+    var aiPolicy: AiPolicy
+        get() = AiPolicy(
+            prefs.getBoolean("allowGemini", true), prefs.getBoolean("allowOpenRouter", true),
+            prefs.getBoolean("allowClaude", true), prefs.getBoolean("blockPaidAi", false),
+        )
+        set(v) {
+            prefs.edit().putBoolean("allowGemini", v.gemini).putBoolean("allowOpenRouter", v.openRouter)
+                .putBoolean("allowClaude", v.claude).putBoolean("blockPaidAi", v.blockPaid).apply()
+        }
+
+    fun allowsAi(id: String): Boolean = aiPolicy.allows(id, openRouterModel)
 
     // --- Router modeli ---
     var routerMode: LlmRouter.Mode
@@ -138,6 +166,7 @@ class Settings(context: Context) {
         if (from < 2 && prefs.getString(KEY_GEMINI_MODEL, null)?.trim() == "gemini-flash-latest") {
             e.putString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)
         }
+        // v2 → v3: brak kluczy polityki = brak dodatkowych ograniczeń, niezależnie od trybu.
         e.putInt(KEY_CONFIG_VERSION, CONFIG_VERSION).apply()
     }
 
@@ -196,7 +225,7 @@ class Settings(context: Context) {
         private const val KEY_MCP = "mcpServers"
         const val KEY_CONFIG_VERSION = "configVersion"
         /** Wersja formatu ustawień – zwiększ przy zmianie kluczy i dopisz migrację. */
-        const val CONFIG_VERSION = 2
+        const val CONFIG_VERSION = 3
         private const val KEY_LOG_REPO = "logRepo"
         private const val KEY_LOG_TOKEN = "logToken"
         private const val KEY_LOG_AUTO = "logAuto"

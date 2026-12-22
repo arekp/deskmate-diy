@@ -4,10 +4,45 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import pl.arekp.deskmate.ai.ToolResult
+import java.util.concurrent.Executors
 import java.time.ZonedDateTime
 import javax.crypto.KeyGenerator
 
 class MemoryTest {
+    @Test fun concurrentNoteRetriesShareEncryptedReceiptEvenAfterDeletion() {
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val receipts = mutableMapOf<String, ByteArray>()
+        val notes = mutableListOf<String>()
+        val input = JSONObject().put("title", "test").put("text", "private content")
+        fun save(id: String, args: JSONObject = input) = synchronized(receipts) {
+            val op = WriteOperation(id, "note_save", args)
+            op.memoryResult(receipts[id]?.let { openRow(key, id, it) }, {
+                assertFalse(it.toString().contains("private content"))
+                receipts[id] = seal(key, id, it)
+            }) {
+                notes.add(args.getString("text"))
+                ToolResult.text("Zapisano: ${notes.size}")
+            }
+        }
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val a = pool.submit<String> { save("a").text }
+            val b = pool.submit<String> { save("a").text }
+            assertEquals(a.get(), b.get())
+            assertEquals(1, notes.size)
+            assertTrue(save("a", JSONObject(input.toString()).put("text", "other")).isError)
+            assertEquals(1, notes.size)
+            notes.clear()
+            assertEquals(a.get(), save("a").text)
+            assertTrue(notes.isEmpty())
+            assertFalse(save("b").isError)
+            assertEquals(1, notes.size)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private val now = ZonedDateTime.parse("2026-12-22T12:00:00+01:00[Europe/Warsaw]")
     private val start = now.toInstant().toEpochMilli()
     private val anniversary = Entry(Kind.EVENT, "Ślub", "12-22", start)

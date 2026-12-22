@@ -14,56 +14,45 @@ class OpenRouterProvider(
 ) : LlmProvider {
     override val id = ID
     override val label: String get() = "OpenRouter (${model()})"
-    override val isFree: Boolean get() = model().endsWith(":free") || model() == "openrouter/free"
+    override val isFree: Boolean get() = isFreeModel(model())
+    // Router dynamiczny filtruje modele po parametrach. Dla dowolnego ID nie zakładamy obsługi obrazu.
+    override val supportsTools: Boolean get() = model() == "openrouter/free" || model() == "openrouter/auto"
     override fun isConfigured() = apiKey().isNotBlank()
 
-    /** Ostatnie zapytanie poszło BEZ narzędzi (model ich nie obsłużył) – do testu i logów. */
-    @Volatile var lastDroppedTools: String? = null
-        private set
-
     override suspend fun complete(request: ChatRequest): ChatResponse {
-        lastDroppedTools = null
+        val selected = model()
         val headers = mapOf(
             "Authorization" to "Bearer ${apiKey()}",
             "HTTP-Referer" to "https://github.com/arekp/deskmate-diy",
             "X-Title" to "DeskMate DIY",
         )
+        val body = buildBody(request, selected, withTools = true)
+        suspend fun send() = parse(sendChat(request, selected, { model() == selected }) {
+            HttpJson.post(URL, headers, body, HttpJson.OPENROUTER_TIMEOUT_MS)
+        })
         return try {
-            try {
-                parse(HttpJson.post(URL, headers, buildBody(request, model(), withTools = true), HttpJson.OPENROUTER_TIMEOUT_MS))
-            } catch (e: ProviderException) {
-                // pusta odpowiedź = przeciążony darmowy model; openrouter/free przy ponowieniu zwykle wybiera inny
-                if (e.detail != "pusta odpowiedź") throw e
-                pl.arekp.deskmate.DiagLog.w("OpenRouter", "Pusta odpowiedź – ponawiam raz")
-                parse(HttpJson.post(URL, headers, buildBody(request, model(), withTools = true), HttpJson.OPENROUTER_TIMEOUT_MS))
-            }
+            send()
         } catch (e: ProviderException) {
-            // Część darmowych modeli nie obsługuje narzędzi – wtedy rozmawiamy bez nich
-            if (e.kind == ProviderException.Kind.BAD_REQUEST && request.tools.isNotEmpty()) {
-                lastDroppedTools = e.detail.ifBlank { e.message.orEmpty() }.take(160)
-                pl.arekp.deskmate.DiagLog.w(
-                    "OpenRouter",
-                    "Model ${model()} odrzucił narzędzia (${request.tools.size}) – odpowiadam BEZ narzędzi (MCP niedostępne): ${e.message}",
-                )
-                parse(HttpJson.post(URL, headers, buildBody(request, model(), withTools = false), HttpJson.OPENROUTER_TIMEOUT_MS))
-            } else {
-                throw e
-            }
+            if (e.kind != ProviderException.Kind.SERVER || e.detail != "pusta odpowiedź") throw e
+            send()
         }
     }
 
     companion object {
         const val ID = "openrouter"
+        private val freeId = Regex("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free")
+        fun isFreeModel(name: String) = name == "openrouter/free" || freeId.matches(name)
         private const val URL = "https://openrouter.ai/api/v1/chat/completions"
 
         fun buildBody(request: ChatRequest, model: String, withTools: Boolean): JSONObject {
+            require(withTools || !request.needsTools) { "Nie można pominąć narzędzi ani ich historii" }
             val messages = JSONArray().put(JSONObject().put("role", "system").put("content", request.system))
             for (m in request.messages) {
                 if (m.role == Role.ASSISTANT) {
                     val text = m.parts.filterIsInstance<Part.Text>().joinToString(" ") { it.text }
                     val calls = m.parts.filterIsInstance<Part.ToolCall>()
                     val msg = JSONObject().put("role", "assistant").put("content", text.ifBlank { JSONObject.NULL })
-                    if (withTools && calls.isNotEmpty()) {
+                    if (calls.isNotEmpty()) {
                         val arr = JSONArray()
                         calls.forEach {
                             arr.put(
@@ -75,16 +64,12 @@ class OpenRouterProvider(
                         }
                         msg.put("tool_calls", arr)
                     }
-                    if (text.isNotBlank() || (withTools && calls.isNotEmpty())) messages.put(msg)
+                    if (text.isNotBlank() || calls.isNotEmpty()) messages.put(msg)
                 } else {
                     // Najpierw wyniki narzędzi (muszą następować tuż po tool_calls), potem treść użytkownika
                     val pendingImages = mutableListOf<ImageData>()
                     for (r in m.parts.filterIsInstance<Part.ToolResult>()) {
-                        if (withTools) {
-                            messages.put(JSONObject().put("role", "tool").put("tool_call_id", r.callId).put("content", r.text))
-                        } else {
-                            messages.put(JSONObject().put("role", "user").put("content", "[wynik ${r.name}] ${r.text}"))
-                        }
+                        messages.put(JSONObject().put("role", "tool").put("tool_call_id", r.callId).put("content", r.text))
                         pendingImages += r.images
                     }
                     val content = JSONArray()
@@ -107,7 +92,7 @@ class OpenRouterProvider(
                 // rozumowanie modelu poza treścią odpowiedzi (inaczej bywa czytane na głos)
                 .put("reasoning", JSONObject().put("exclude", true))
                 .put("messages", messages)
-            if (withTools && request.tools.isNotEmpty()) {
+            if (request.tools.isNotEmpty()) {
                 val tools = JSONArray()
                 request.tools.forEach {
                     tools.put(

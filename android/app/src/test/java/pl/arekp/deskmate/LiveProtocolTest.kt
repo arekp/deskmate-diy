@@ -6,11 +6,36 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.arekp.deskmate.ai.llm.ToolSpec
+import pl.arekp.deskmate.ai.Conversation
 import pl.arekp.deskmate.voice.live.LiveModels
 import pl.arekp.deskmate.voice.live.LiveProtocol
 import pl.arekp.deskmate.voice.live.LiveProtocol.Event
 
 class LiveProtocolTest {
+
+    @Test fun onlyExplicitFinalTranscriptCanBeContinued() {
+        val parts = LiveProtocol.parse("""{"serverContent":{"inputTranscription":{"text":"ustaw"}}}""")
+        assertEquals(listOf(Event.Heard("ustaw", false)), parts)
+        val end = LiveProtocol.parse("""{"serverContent":{"inputTranscription":{"finished":true}}}""")
+        assertEquals(listOf(Event.Heard("", true)), end)
+    }
+
+    @Test fun contextContainsOnlyWholePairsAndDoesNotStartAnotherReply() {
+        var now = 0L
+        val conversation = Conversation { now }
+        repeat(Config.HISTORY_LIMIT / 2 + 1) { conversation.record("pytanie $it", "odpowiedź $it") }
+        conversation.record("niepełna tura", "")
+        val content = JSONObject(LiveProtocol.history(conversation.snapshot())).getJSONObject("clientContent")
+        val turns = content.getJSONArray("turns")
+        assertFalse(content.getBoolean("turnComplete"))
+        assertEquals(Config.HISTORY_LIMIT, turns.length())
+        assertEquals("pytanie 1", turns.getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertEquals("model", turns.getJSONObject(1).getString("role"))
+        now = 599_999L
+        assertFalse(conversation.expired())
+        now++
+        assertTrue(conversation.expired())
+    }
 
     private val weather = ToolSpec(
         "get_weather", "Pogoda",

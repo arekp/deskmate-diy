@@ -3,6 +3,9 @@ package pl.arekp.deskmate.voice.live
 import org.json.JSONArray
 import org.json.JSONObject
 import pl.arekp.deskmate.ai.llm.ToolSpec
+import pl.arekp.deskmate.ai.llm.ChatMessage
+import pl.arekp.deskmate.ai.llm.Part
+import pl.arekp.deskmate.ai.llm.Role
 
 /**
  * Wiadomości Gemini Live API (WebSocket BidiGenerateContent) – budowanie i odczyt, bez Androida
@@ -93,6 +96,16 @@ object LiveProtocol {
             .put("turnComplete", turnComplete),
     ).toString()
 
+    fun history(messages: List<ChatMessage>): String {
+        val turns = JSONArray()
+        for (message in messages) {
+            val role = if (message.role == Role.USER) "user" else "model"
+            val text = (message.parts.single() as Part.Text).text
+            turns.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text))))
+        }
+        return JSONObject().put("clientContent", JSONObject().put("turns", turns).put("turnComplete", false)).toString()
+    }
+
     /** Zdjęcie (np. zrzut ekranu z narzędzia) jako kontekst przed odpowiedzią narzędzia – w kolejności. */
     fun image(caption: String, mime: String, base64: String): String = JSONObject().put(
         "clientContent", JSONObject()
@@ -123,7 +136,7 @@ object LiveProtocol {
     sealed class Event {
         data object SetupComplete : Event()
         data class Audio(val base64: String) : Event()
-        data class Heard(val text: String) : Event()
+        data class Heard(val text: String, val finished: Boolean = false) : Event()
         data class Said(val text: String) : Event()
         data object Interrupted : Event()
         data object TurnComplete : Event()
@@ -155,7 +168,11 @@ object LiveProtocol {
         }
         val c = m.optJSONObject("serverContent") ?: return out
         if (c.optBoolean("interrupted")) out += Event.Interrupted
-        c.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { out += Event.Heard(it) }
+        c.optJSONObject("inputTranscription")?.let {
+            val text = it.optString("text")
+            val finished = it.optBoolean("finished", false)
+            if (text.isNotEmpty() || finished) out += Event.Heard(text, finished)
+        }
         c.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { out += Event.Said(it) }
         c.optJSONObject("modelTurn")?.optJSONArray("parts")?.let { parts ->
             for (i in 0 until parts.length()) {

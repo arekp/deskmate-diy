@@ -61,14 +61,21 @@ internal fun Memory.MemoryPanel(onForget: () -> Unit) {
                 }
             }
         }
-        fun commit(old: Entry?, next: Entry?) {
+        fun commit(old: Entry?, next: Entry?, request: Change? = null) {
             scope.launch {
-                val saved = access {
+                val saved = access(local = request?.operation == null) {
+                    if (request != null && pending !== request) return@access false
                     val current = entries(journal = true)
                     if (old != null && old !in current) return@access false
                     if (next?.kind == Kind.FACT && current.any { e ->
                             e.kind == Kind.FACT && e.id != next.id && e.title.equals(next.title, true)
                         }) return@access false
+                    request?.operation?.let { op ->
+                        val row = checkNotNull(receipt(op.id))
+                        check(row.getString("hash") == op.fingerprint && row.getBoolean("error"))
+                        record(op.id, row.put("pending", false).put("error", false).put("result",
+                            if (next == null) "Usunięto wpis." else "Zapisano lokalnie."))
+                    }
                     if (next == null) delete(checkNotNull(old).id) else save(next)
                     true
                 }
@@ -139,8 +146,18 @@ internal fun Memory.MemoryPanel(onForget: () -> Unit) {
             request != null -> Confirm(
                 "${request.old.title}: ${request.old.text}\n" +
                     (request.replacement?.let { "Zastąpić przez: ${it.text}?" } ?: "Usunąć wpis?"),
-                { pending = null }
-            ) { commit(request.old, request.replacement) }
+                {
+                    pending = null
+                    request.operation?.let { op ->
+                        scope.launch {
+                            access<Unit> {
+                                val row = checkNotNull(receipt(op.id))
+                                if (row.getBoolean("error")) record(op.id, row.put("pending", false).put("result", "Odmowa."))
+                            }
+                        }
+                    }
+                }
+            ) { commit(request.old, request.replacement, request) }
             draft != null -> Editor(draft, { edit = null }) { next ->
                 val old = draft.takeUnless { it.title.isEmpty() }
                 val conflict = rows.firstOrNull {

@@ -6,7 +6,8 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.selects.onTimeout
 
 /**
  * Router modeli: wybiera dostawcę według trybu i automatycznie przełącza się na następnego,
@@ -27,46 +28,51 @@ class LlmRouter(
     private val onEvent: (String) -> Unit = {},
     /** Po tylu ms bez odpowiedzi pytamy równolegle następnego darmowego dostawcę. */
     private val hedgeMs: Long = HEDGE_MS,
+    private val allowed: (String) -> Boolean = { true },
 ) {
     enum class Mode(val label: String) {
         /** Najpierw darmowe (Gemini → OpenRouter), płatny Claude tylko awaryjnie. */
-        AUTO("Automatycznie (najpierw darmowe)"),
+        AUTO("Automatycznie"),
         /** Najpierw najlepsza jakość (Claude), potem darmowe. */
         QUALITY("Najlepsza jakość"),
         /** Tylko darmowe – nigdy nie używa płatnych. */
-        FREE_ONLY("Tylko darmowe"),
-        GEMINI("Tylko Gemini"),
-        OPENROUTER("Tylko OpenRouter"),
-        CLAUDE("Tylko Claude"),
+        FREE_ONLY("Tylko darmowe w trybie zwykłym"),
+        GEMINI("Tylko Gemini w trybie zwykłym"),
+        OPENROUTER("Tylko OpenRouter w trybie zwykłym"),
+        CLAUDE("Tylko Claude w trybie zwykłym"),
     }
 
     data class Routed(val provider: LlmProvider, val response: ChatResponse)
 
     class AllProvidersFailed(val errors: Map<String, Throwable>) :
-        Exception("Żaden model nie odpowiedział: " + errors.entries.joinToString { "${it.key}: ${it.value.message}" })
+        Exception(if (errors.isEmpty()) "Brak dozwolonego modelu zgodnego z zadaniem" else "Żaden model nie odpowiedział")
 
-    private val cooldownUntil = mutableMapOf<String, Long>()
+    private val cooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    /** Kolejność dostawców dla bieżącego trybu (bez filtrowania). */
     /** Wszyscy dostawcy niezależnie od trybu (do testu połączenia). */
-    fun all(): List<LlmProvider> = providers
+    fun all(): List<LlmProvider> = providers.filter { allowed(it.id) }
 
     fun order(): List<LlmProvider> {
         fun byId(vararg ids: String) = ids.mapNotNull { id -> providers.firstOrNull { it.id == id } }
         return when (mode()) {
-            Mode.AUTO -> providers.filter { it.isFree } + providers.filter { !it.isFree }
+            Mode.AUTO -> providers.filter { it.id != OpenRouterProvider.ID || it.isFree }
+                .sortedBy { when (it.id) {
+                    GeminiProvider.ID -> 0
+                    ClaudeProvider.ID -> 2
+                    else -> 1
+                } }
             Mode.QUALITY -> byId(ClaudeProvider.ID) + providers.filter { it.id != ClaudeProvider.ID }
             Mode.FREE_ONLY -> providers.filter { it.isFree }
             Mode.GEMINI -> byId(GeminiProvider.ID)
             Mode.OPENROUTER -> byId(OpenRouterProvider.ID)
             Mode.CLAUDE -> byId(ClaudeProvider.ID)
-        }
+        }.filter { allowed(it.id) }
     }
 
     /** Dostawcy, których router spróbuje teraz, w kolejności. */
-    fun candidates(): List<LlmProvider> {
+    fun candidates(request: ChatRequest? = null): List<LlmProvider> {
         val now = clock()
-        val configured = order().filter { it.isConfigured() }
+        val configured = order().filter { (request == null || it.supports(request)) && it.isConfigured() }
         val ready = configured.filter { (cooldownUntil[it.id] ?: 0L) <= now }
         // Gdy wszyscy są na ławce kar, spróbuj mimo to (lepiej niż milczeć)
         return ready.ifEmpty { configured }
@@ -79,62 +85,73 @@ class LlmRouter(
      * DARMOWEGO (płatnego nie uruchamiamy „na zapas”) – wygrywa pierwsza poprawna odpowiedź,
      * pozostałe zapytania są anulowane. Błąd od razu przechodzi do następnego dostawcy.
      */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun complete(request: ChatRequest): Routed {
-        val queue = candidates()
+        val started = clock()
+        val queue = candidates(request)
         if (queue.isEmpty()) throw AllProvidersFailed(emptyMap())
         val errors = linkedMapOf<String, Throwable>()
-        val results = Channel<Pair<LlmProvider, Result<ChatResponse>>>(Channel.UNLIMITED)
+        val results = Channel<Triple<LlmProvider, Result<ChatResponse>, Attempt>>(Channel.UNLIMITED)
         return coroutineScope {
             var next = 0
             var running = 0
             fun launchNext() {
                 val p = queue[next++]
+                val parallel = running > 0
+                val attempt = Attempt {
+                    p in order() && p.supports(request) && p.isConfigured() && (!parallel || p.isFree)
+                }
                 running++
-                launch {
+                launch(attempt) {
                     val t0 = clock()
-                    DiagLog.i("LLM", "→ ${p.label}: ${request.messages.size} wiad., ${request.tools.size} narzędzi")
                     val r = try {
-                        Result.success(p.complete(request)).also {
-                            val resp = it.getOrNull()
-                            DiagLog.i("LLM", "← ${p.label} OK ${clock() - t0} ms: " +
-                                "${resp?.toolCalls?.joinToString { c -> "narzędzie ${c.name}" }?.ifBlank { null } ?: "tekst ${resp?.text?.length} zn."}")
+                        if (!attempt.permitted()) {
+                            throw ProviderException(ProviderException.Kind.BAD_REQUEST, "Model niedostępny")
                         }
+                        DiagLog.i("LLM", "Próba ${p.id} cel=${request.purpose} równoległa=$parallel")
+                        Result.success(p.complete(request))
                     } catch (e: CancellationException) {
+                        DiagLog.i("LLM", "${p.id} anulowano ms=${clock() - t0}")
                         throw e
                     } catch (e: Throwable) {
-                        DiagLog.w("LLM", "← ${p.label} BŁĄD po ${clock() - t0} ms: ${e.message}")
                         Result.failure(e)
                     }
-                    results.send(p to r)
+                    results.send(Triple(p, r, attempt))
                 }
             }
             launchNext()
             var winner: Routed? = null
             while (winner == null) {
                 val canHedge = next < queue.size && queue[next].isFree
-                val r = if (canHedge) withTimeoutOrNull(hedgeMs) { results.receive() } else results.receive()
+                val r = select<Triple<LlmProvider, Result<ChatResponse>, Attempt>?> {
+                    results.onReceive { it }
+                    if (canHedge) onTimeout(hedgeMs) { null }
+                }
                 if (r == null) {
                     onEvent("${queue[next - 1].label}: odpowiada wolno – pytam też ${queue[next].label}")
                     launchNext()
                     continue
                 }
                 running--
-                val (p, res) = r
-                val response = res.getOrNull()
+                val (p, res, attempt) = r
+                val response = res.getOrNull()?.takeIf { attempt.permitted() }
                 if (response != null) {
+                    attempt.onSuccess.forEach { it() }
                     cooldownUntil.remove(p.id)
                     winner = Routed(p, response)
+                    DiagLog.i("LLM", "Pierwsza odpowiedź ${p.id} ms=${clock() - started} prób=$next")
                 } else {
-                    val e = res.exceptionOrNull()!!
+                    attempt.onFailure.forEach { it() }
+                    val e = res.exceptionOrNull() ?: ProviderException(ProviderException.Kind.BAD_REQUEST, "Model niedostępny")
                     errors[p.id] = e
                     if (e is ProviderException) {
                         penalize(p, e)
                         onEvent("${p.label}: ${describe(e)} – próbuję dalej")
-                        logWarn("${p.label}: ${e.kind} ${e.message}")
+                        logWarn("${p.id}: ${e.kind}")
                     } else {
                         cooldownUntil[p.id] = clock() + SERVER_COOLDOWN_MS
                         onEvent("${p.label}: błąd – próbuję dalej")
-                        logWarn("${p.label}: ${e.message}")
+                        logWarn("${p.id}: błąd")
                     }
                     if (running == 0) {
                         if (next < queue.size) launchNext() else throw AllProvidersFailed(errors)
@@ -157,9 +174,7 @@ class LlmRouter(
         if (ms > 0) cooldownUntil[p.id] = clock() + ms
     }
 
-    /** Opis błędu po polsku, z krótkim komunikatem serwera (np. „zły klucz: API key not valid”). */
-    fun describe(e: ProviderException): String =
-        describe(e.kind) + if (e.detail.isNotBlank()) " (${e.detail.take(60)})" else ""
+    fun describe(e: ProviderException): String = describe(e.kind)
 
     private fun describe(kind: ProviderException.Kind) = when (kind) {
         ProviderException.Kind.RATE_LIMIT -> "limit zapytań"

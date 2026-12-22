@@ -45,11 +45,16 @@ class LiveSession(
     private val tools: List<AssistantTool>,
     private val scope: CoroutineScope,
     private val listener: Listener,
+    private val bind: (AssistantTool) -> AssistantTool = { it },
+    private val context: () -> List<pl.arekp.deskmate.ai.llm.ChatMessage> = { emptyList() },
+    private val permitted: () -> Boolean = { true },
+    private val hasWrites: () -> Boolean = { false },
 ) {
     interface Listener {
         fun onConnected(model: String, echoCancel: Boolean)
         /** Kawałek tego, co usłyszał (napisy). */
-        fun onHeard(text: String)
+        fun onHeard(text: String, finished: Boolean)
+        fun onInterrupted()
         /** Kawałek tego, co mówi (napisy). */
         fun onSaid(text: String)
         fun onTurnComplete()
@@ -63,6 +68,7 @@ class LiveSession(
     sealed class Outcome {
         data class Ended(val reason: String) : Outcome()
         data class Unavailable(val reason: String) : Outcome()
+        object Disconnected : Outcome()
     }
 
     /** Uchwyt do wznowienia (kontekst rozmowy) – mózg przechowuje go między rozmowami. */
@@ -116,7 +122,9 @@ class LiveSession(
         shouldEnd: () -> Boolean,
     ): Outcome {
         val startedAt = SystemClock.uptimeMillis()
-        val open = openAny() ?: return Outcome.Unavailable(closedReason ?: "brak połączenia")
+        val open = openAny() ?: return if (endRequested != null || shouldEnd() || !permitted())
+            Outcome.Ended("przerwano") else Outcome.Unavailable(closedReason ?: "brak połączenia")
+        if (endRequested != null || shouldEnd() || !permitted()) return Outcome.Ended("przerwano")
         speaker.beginConversation()
         preRoll().forEach { sendAudio(it) }
         greet?.let { socket?.send(LiveProtocol.text(it)) }
@@ -135,7 +143,7 @@ class LiveSession(
                 if (busy || toolJobs.isNotEmpty()) lastActivity = now
                 endRequested?.let { reason = it }
                 if (endRequested != null) break
-                if (shouldEnd()) { reason = "przerwano"; break }
+                if (shouldEnd() || !permitted()) { reason = "przerwano"; break }
                 if (endAfterSpeech && !busy && now - lastActivity > 600) { reason = "pożegnanie"; break }
                 if (now - lastActivity > IDLE_END_MS) { reason = "cisza"; break }
                 if (now - startedAt > MAX_SESSION_MS) { reason = "limit czasu rozmowy"; break }
@@ -145,7 +153,11 @@ class LiveSession(
                     goAway = false
                     socket?.close(1000, null)
                     listener.onInfo("Live: wznawiam połączenie ($why)")
-                    if (reopen() == null) { reason = "zerwane połączenie: $why"; break }
+                    if (endAfterSpeech) return Outcome.Ended("pożegnanie")
+                    if (hasWrites() || resumeHandle == null || reopen() == null) {
+                        return if (endRequested != null || shouldEnd() || !permitted()) Outcome.Ended("przerwano")
+                        else Outcome.Disconnected
+                    }
                 }
         }
         return Outcome.Ended(reason)
@@ -153,7 +165,7 @@ class LiveSession(
 
     private fun sendAudio(bytes: ByteArray) {
         val s = socket ?: return
-        if (!ready || endRequested != null) return
+        if (!ready || endRequested != null || !permitted()) return
         s.send(LiveProtocol.audio(Base64.encodeToString(bytes, Base64.NO_WRAP)))
     }
 
@@ -194,13 +206,14 @@ class LiveSession(
 
     /** null = gotowe (setupComplete); inaczej opis błędu (też w [closedReason]). */
     private suspend fun connect(model: String, handle: String?): String? {
+        if (!permitted() || endRequested != null) return "przerwano"
         ready = false
         closedReason = null
         val setupDone = CompletableDeferred<String?>()
         val request = Request.Builder().url(LiveProtocol.URL).header("x-goog-api-key", apiKey).build()
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (endRequested != null) return webSocket.cancel()
+                if (endRequested != null || !permitted()) return webSocket.cancel()
                 webSocket.send(LiveProtocol.setup(model, voice, systemPrompt, allTools.map { it.toSpec() }, handle))
             }
 
@@ -221,7 +234,7 @@ class LiveSession(
                 webSocket.close(1000, null)
                 if (webSocket !== socket && setupDone.isCompleted) return
                 val why = LiveProtocol.describeClose(code, reason)
-                DiagLog.w(TAG, "Live zamknięte: $code $reason")
+                DiagLog.w(TAG, "Live zamknięte: $code")
                 closedReason = if (LiveProtocol.isModelProblem(reason)) "model: $reason" else why
                 ready = false
                 setupDone.complete(closedReason)
@@ -229,8 +242,7 @@ class LiveSession(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket !== socket && setupDone.isCompleted) return
-                val body = runCatching { response?.body?.string() }.getOrNull().orEmpty()
-                closedReason = "błąd połączenia: ${t.message ?: t.javaClass.simpleName} ${response?.code ?: ""} ${body.take(160)}".trim()
+                closedReason = "błąd połączenia: ${t.javaClass.simpleName} ${response?.code ?: ""}".trim()
                 ready = false
                 setupDone.complete(closedReason)
             }
@@ -241,6 +253,13 @@ class LiveSession(
         val result = if (setup != null) setup.getOrThrow() else
             "brak odpowiedzi w ${CONNECT_TIMEOUT_MS / 1000} s".also { closedReason = it; ws.cancel() }
         if (result != null) socket = null
+        else if (handle == null && permitted()) {
+            val history = context()
+            if (history.isNotEmpty() && !ws.send(LiveProtocol.history(history))) {
+                ws.cancel()
+                return "Nie udało się przekazać kontekstu"
+            }
+        }
         return result
     }
 
@@ -262,10 +281,13 @@ class LiveSession(
             }
             is LiveProtocol.Event.Heard -> {
                 if (e.text.isNotBlank()) lastActivity = SystemClock.uptimeMillis()
-                listener.onHeard(e.text)
+                listener.onHeard(e.text, e.finished)
             }
             is LiveProtocol.Event.Said -> listener.onSaid(e.text)
-            LiveProtocol.Event.Interrupted -> speaker.stop() // przerwano głosem – milknie od razu
+            LiveProtocol.Event.Interrupted -> {
+                speaker.stop()
+                listener.onInterrupted()
+            }
             LiveProtocol.Event.TurnComplete -> listener.onTurnComplete()
             is LiveProtocol.Event.Tools -> e.calls.forEach { runTool(ws, it) }
             is LiveProtocol.Event.ToolsCancelled -> e.ids.forEach { toolJobs.remove(it)?.cancel() }
@@ -287,13 +309,14 @@ class LiveSession(
                 return
             }
         }
-        val tool = tools.firstOrNull { it.name == call.name }
+        val tool = tools.firstOrNull { it.name == call.name }?.let(bind)
         if (tool == null) {
             ws.send(LiveProtocol.toolResponse(call.id, call.name, "Nieznane narzędzie", isError = true))
             return
         }
         val key = call.id ?: "${call.name}-${SystemClock.uptimeMillis()}"
-        toolJobs[key] = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            if (ws !== socket || endRequested != null || !permitted()) return@launch
             val t0 = SystemClock.uptimeMillis()
             val result = runCatching { tool.run(call.args) }.getOrElse {
                 if (it is CancellationException) throw it
@@ -301,14 +324,20 @@ class LiveSession(
                 ToolResult.text("Błąd narzędzia", isError = true)
             }
             currentCoroutineContext().ensureActive()
+            if (ws !== socket || endRequested != null || !permitted()) return@launch
             DiagLog.i(TAG, "Narzędzie ${call.name} → ${if (result.isError) "BŁĄD" else "OK"}")
             // Obrazy (np. zrzut ekranu) najpierw do rozmowy, potem wynik – żeby model miał je przed odpowiedzią
             result.images.forEach { ws.send(LiveProtocol.image(result.text, it.mediaType, it.base64)) }
             ws.send(LiveProtocol.toolResponse(call.id, call.name, result.text, result.isError))
             listener.onTool(call.name, !result.isError, SystemClock.uptimeMillis() - t0)
-            toolJobs.remove(key)
             lastActivity = SystemClock.uptimeMillis()
         }
+        if (toolJobs.putIfAbsent(key, job) != null) {
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion { toolJobs.remove(key, job) }
+        job.start()
     }
 
     companion object {

@@ -10,35 +10,49 @@ import org.json.JSONObject
 class GeminiProvider(
     private val apiKey: () -> String,
     private val model: () -> String,
-    override val isFree: Boolean = true,
+    isFree: Boolean = true,
 ) : LlmProvider {
+    private val freeTierEnabled = isFree
+    override val isFree get() = freeTierEnabled && model() in GeminiModels.FREE_TIER
     override val id = ID
     override val label: String get() = "Gemini (${model()})"
+    override val supportsTools get() = multimodal.matches(model())
+    override val supportsImages get() = supportsTools
     override fun isConfigured() = apiKey().isNotBlank()
 
     /** Modele, które odrzuciły ustawienie myślenia (400) – dla nich wysyłamy zapytanie bez niego. */
-    private val noThinkingConfig = mutableSetOf<String>()
+    private val noThinkingConfig = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    override suspend fun complete(request: ChatRequest): ChatResponse =
-        GeminiModels.withFallback(model()) { name -> completeWith(name, request) }.first
+    override suspend fun complete(request: ChatRequest): ChatResponse {
+        val selected = model()
+        return GeminiModels.withFallback(selected) { name -> send(name, request, selected) }.first
+    }
 
     /** Zapytanie do jednego, wskazanego modelu – bez przechodzenia na zapasowe (test w ustawieniach). */
-    suspend fun completeWith(name: String, request: ChatRequest): ChatResponse {
+    suspend fun completeWith(name: String, request: ChatRequest): ChatResponse = send(name, request, model())
+
+    private suspend fun send(name: String, request: ChatRequest, selected: String): ChatResponse {
+        if ((request.needsImages || request.needsTools) && !multimodal.matches(name)) {
+            throw ProviderException(ProviderException.Kind.BAD_REQUEST, "Niezgodny model Gemini")
+        }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$name:generateContent"
         val headers = mapOf("x-goog-api-key" to apiKey())
         val thinking = if (name in noThinkingConfig) null else thinkingConfigFor(name)
+        suspend fun post(config: JSONObject?) = sendChat(request, name, { selected == model() }) {
+            HttpJson.post(url, headers, buildBody(request, config))
+        }
         val json = try {
-            HttpJson.post(url, headers, buildBody(request, thinking))
+            post(thinking)
         } catch (e: ProviderException) {
             if (thinking == null || e.kind != ProviderException.Kind.BAD_REQUEST || GeminiModels.isModelProblem(e)) throw e
-            noThinkingConfig += name
-            HttpJson.post(url, headers, buildBody(request, null))
+            post(null).also { rememberSuccess { noThinkingConfig.add(name) } }
         }
         return parse(json)
     }
 
     companion object {
         const val ID = "gemini"
+        private val multimodal = Regex("gemini-(?:[23]\\.\\d+-)?(?:flash|pro)(?:-lite)?(?:-latest|-\\d+)?")
 
         /**
          * Jak mało „myśleć” przed odpowiedzią – robot ma odpowiadać szybko, a pytania są zwykle proste.

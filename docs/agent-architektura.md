@@ -148,9 +148,11 @@ tools: [calendar__list_events, get_weather, web_search]
 
 ## 5. Plan wdrożenia
 
-1. **Etap 1 – fundament**: `AgentRuntime` zamiast `Assistant` (ta sama logika), interfejs `ToolProvider` (wbudowane, skille), parser skilli, narzędzie `load_skill`, 2–3 skille wbudowane (poranny skrót, pogoda+ubiór, „co potrafisz”). Testy jednostkowe.
-2. **Etap 2 – zasady MCP**: klient, konfiguracja i test połączenia już istnieją. Do zaprojektowania pozostaje ogólna kontrola potwierdzeń akcji zapisujących.
-3. **Etap 3 – proaktywność i pamięć**: kolejka zdarzeń, `triggers` w skillach, pamięć długa, synchronizacja skilli z repozytorium.
+Najpierw [ujednolicenie obu trybów Alfreda](./spojnosc-alfreda.md). Gemini Live pozostaje domyślną ścieżką głosową, a router obsługuje tryb zwykły i zapasowy. Poniższe rozszerzenia nie wymagają zastępowania `Assistant` ani budowy osobnej pamięci.
+
+1. **Skille**: parser, `load_skill` i 2–3 procesy korzystające ze wspólnego katalogu narzędzi (poranny skrót, pogoda+ubiór, „co potrafisz”). Testy jednostkowe.
+2. **Integracje MCP**: kolejne serwery podłączać przez istniejącego klienta i wspólne reguły potwierdzania akcji.
+3. **Proaktywność**: powiązać `triggers` w skillach z istniejącym harmonogramem i pamięcią. Osobno rozważyć synchronizację skilli z repozytorium.
 
 ## 6. Decyzje do podjęcia
 

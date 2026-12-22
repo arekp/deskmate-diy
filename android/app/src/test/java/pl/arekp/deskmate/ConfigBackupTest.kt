@@ -16,6 +16,25 @@ class ConfigBackupTest {
     }
 
     @Test
+    fun legacyRouterModeDoesNotRestrictLive() {
+        val old = mapOf("liveVoice" to true, "routerMode" to "CLAUDE", "geminiKey" to "test")
+        assertEquals(old, ConfigBackup.parse(ConfigBackup.toJson(old, "old", "")))
+        assertTrue(Settings.AiPolicy().allows("gemini", ""))
+        val restricted = old + mapOf("allowGemini" to false, "blockPaidAi" to true)
+        assertEquals(restricted, ConfigBackup.parse(ConfigBackup.toJson(restricted, "new", "")))
+    }
+
+    @Test
+    fun paymentBlockRequiresExplicitFreeRoute() {
+        val policy = Settings.AiPolicy(blockPaid = true)
+        for (id in listOf("claude", "gemini", "unknown")) assertTrue(!policy.allows(id, "openrouter/free"))
+        for (model in listOf("openrouter/auto", "vendor/paid", ":free", "")) assertTrue(!policy.allows("openrouter", model))
+        assertTrue(policy.allows("openrouter", "openrouter/free"))
+        assertTrue(policy.allows("openrouter", "vendor/model:free"))
+        assertTrue(!policy.copy(openRouter = false).allows("openrouter", "vendor/model:free"))
+    }
+
+    @Test
     fun rejectsForeignFiles() {
         val e = runCatching { ConfigBackup.parse("""{"hello":"world"}""") }.exceptionOrNull()
         assertTrue(e is IllegalArgumentException)

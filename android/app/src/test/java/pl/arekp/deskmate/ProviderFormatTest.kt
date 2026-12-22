@@ -143,15 +143,25 @@ class ProviderFormatTest {
         assertEquals(2, body.getJSONArray("tools").length())
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun openRouter_neverFlattensToolHistory() {
+        OpenRouterProvider.buildBody(request.copy(tools = emptyList()), "x:free", withTools = false)
+    }
+
     @Test
-    fun openRouter_withoutTools_flattensToolHistory() {
-        val body = OpenRouterProvider.buildBody(request, "x:free", withTools = false)
-        assertFalse(body.has("tools"))
-        val msgs = body.getJSONArray("messages")
-        for (i in 0 until msgs.length()) {
-            assertFalse(msgs.getJSONObject(i).getString("role") == "tool")
-            assertFalse(msgs.getJSONObject(i).has("tool_calls"))
-        }
+    fun multimodalRequestsRequireKnownModels() {
+        assertTrue(ClaudeProvider({ "key" }, { "claude-haiku-5-5" }).supports(request))
+        assertTrue(GeminiProvider({ "key" }, { Settings.DEFAULT_GEMINI_MODEL }).supports(request))
+        assertFalse(OpenRouterProvider({ "key" }, { "unknown/text:free" }).supports(request))
+    }
+
+    @Test
+    fun tokenCountsUseApiOnly() {
+        fun tokens(body: String) = pl.arekp.deskmate.ai.llm.apiTokens(JSONObject(body))
+        assertEquals("brak danych", tokens("""{"usage":{"input_tokens":15}}"""))
+        assertEquals("0", tokens("""{"usage":{"total_tokens":0}}"""))
+        assertEquals("22", tokens("""{"usage":{"input_tokens":15,"output_tokens":7}}"""))
+        assertEquals("31", tokens("""{"usageMetadata":{"totalTokenCount":31}}"""))
     }
 
     @Test

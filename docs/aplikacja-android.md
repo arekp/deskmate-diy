@@ -104,7 +104,7 @@ Agenda i tryb stacjonarny używają także `READ_CALENDAR`, `POST_NOTIFICATIONS`
 | Pamięć i dziennik | [`Memory`](../android/app/src/main/java/pl/arekp/deskmate/personal/Memory.kt) i [`Vault`](../android/app/src/main/java/pl/arekp/deskmate/personal/Vault.kt) zapisują rekordy w SQLite (`noBackupFilesDir/personal.db`), z AES-GCM i kluczem w Android Keystore. Dziennik jest domyślnie wyłączony; wygasłe rekordy są usuwane w transakcjach dostępu. „Zapomnij wszystko” usuwa też hobby, rocznice i zgody oraz czyści lokalny kontekst rozmowy, nie alarmy ani dane u dostawców. |
 | Timery i przypomnienia | [`AgendaReceiver`](../android/app/src/main/java/pl/arekp/deskmate/schedule/AgendaReceiver.kt) synchronizuje `AlarmManager` z atomowo zapisywanym JSON-em (`noBackupFilesDir/agenda-owner-v1.json`, bez dodatkowego szyfrowania). Timery używają zegara monotonicznego w ramach jednego rozruchu i terminu UTC po restarcie; przypomnienia kalendarzowe mają termin UTC wyznaczony z podanej daty i strefy. Powiadomienie podaje liczbę zdarzeń, bez etykiet. |
 | Kalendarz | [`Meetings`](../android/app/src/main/java/pl/arekp/deskmate/schedule/Meetings.kt) odczytuje wystąpienia z `CalendarContract` w wybranych kalendarzach. Alarm przed spotkaniem jest aktualizowany podczas synchronizacji agendy. `calendar_add` otwiera formularz systemowy, bez cichego zapisu i bez osobnego API Google. |
-| Narzędzia Live i routera | [`ToolGate`](../android/app/src/main/java/pl/arekp/deskmate/ai/ToolGate.kt) sprawdza stan przed wykonaniem. Dla wybranych zapisów pamięta udane wyniki o identycznych argumentach w obrębie tury. Nie gwarantuje jednokrotnego wykonania po restarcie ani przy zmianie argumentów. |
+| Narzędzia Live i routera | [`ToolGate`](../android/app/src/main/java/pl/arekp/deskmate/ai/ToolGate.kt) sprawdza aktywność tury i dostępność funkcji. W tej samej turze powtórzenie zapisu z tymi samymi argumentami korzysta z poprzedniego wyniku. Pamięć i agenda zapisują potwierdzenia według ID operacji. Nowa wypowiedź po restarcie jest nową operacją. |
 | Muzyka i radio | [`PlayerDesk`](../android/app/src/main/java/pl/arekp/deskmate/media/PlayerDesk.kt) odtwarza w Media3 pliki wybrane przez systemowy selektor i zapisane stacje HTTPS. Obsługuje przyciszanie przy rozmowie oraz narzędzie `media_control`; wyjście w tło zatrzymuje odtwarzanie. |
 | Powitania po imieniu | [`People`](../android/app/src/main/java/pl/arekp/deskmate/people/People.kt) pobiera trzy próbki i zapisuje jeden zaszyfrowany wzorzec z identyfikatorem modelu. Rozpoznawanie odbywa się lokalnie na klatkach z jedną twarzą; powitanie wymaga kolejnych zgodnych dopasowań. Importowany model nie wchodzi do APK. |
 | Hobby, rocznice i wspomnienia | [`Entries`](../android/app/src/main/java/pl/arekp/deskmate/personal/Entries.kt) wybiera podpowiedź z zapisanych wpisów, z uwzględnieniem zgody, ciszy, skupienia i limitu dziennego. `DeskMateBrain` sprawdza możliwość odezwania się co minutę, gdy użytkownik patrzy na robota i nie trwa rozmowa ani odtwarzanie. |
@@ -141,8 +141,11 @@ sleepWatcher()     ─► 60 s bez twarzy → G sleep + oczy SLEEPY
  [czeka] – kolejna rozmowa w ciągu 10 min pamięta poprzednią (wznowienie sesji)
 ```
 
-Gdy Live nie działa (brak klucza, limit, model niedostępny), robot od razu odpowiada **trybem zwykłym** poniżej
-i przez 3 minuty nie próbuje Live ponownie. Modele: wybrany w ustawieniach, potem zapasowe (`LiveModels`).
+Gdy brakuje klucza lub Gemini jest wyłączone, robot wybiera tryb zwykły. Po błędzie połączenia wstrzymuje kolejne próby Live na 3 minuty. Jeśli nie można wznowić rozpoczętej sesji, do trybu zwykłego trafia tylko wypowiedź z końcowym znacznikiem transkrypcji, bez rozpoczętego zapisu. Fragment wymaga powtórzenia. Po rozpoczęciu zapisu aplikacja podaje stan zamiast ponownie zlecać działanie.
+
+Oba tryby współdzielą w RAM zakończone pary wypowiedzi. Nowa sesja Live bez uchwytu dostaje tekst, bez obrazów i wywołań narzędzi. Po 10 minutach bezczynności przy następnym wybudzeniu kontekst jest usuwany. Zapis ustawień, prywatność i „Zapomnij wszystko” również go czyszczą. Dziennik nie jest źródłem kontekstu.
+
+Oba tryby widzą ten sam katalog funkcji wbudowanych i podłączonych serwerów MCP. Powtarzające się nazwy są pomijane. Każde wywołanie MCP oraz udostępnienie ekranu PC wymaga potwierdzenia na telefonie (30 sekund). Bez adresu pomocnika funkcja ekranu jest niedostępna.
 
 ### 3.3b Rozmowa w trybie zwykłym (rozpoznawanie mowy → router → synteza)
 
@@ -208,6 +211,8 @@ Ustawienia → **Logi diagnostyczne**: „Udostępnij logi” (systemowe Udostę
 
 ## 4. Router modeli AI
 
+Tryb routera dotyczy rozmowy zwykłej, również po awarii Live. Osobne ograniczenia dostawców obejmują też Live, test połączenia i wyszukiwanie przez Gemini. Globalna blokada płatnych lub nieznanych taryf wyklucza Gemini (także Live) oraz Claude; wymaga skonfigurowanego darmowego OpenRoutera. Nie blokuje zwykłych usług sieciowych takich jak Wikipedia, pogoda i MCP. Przed włączeniem sprawdź, czy masz zgodny model zapasowy.
+
 Aplikacja nie jest przywiązana do jednego modelu. `LlmRouter` wybiera dostawcę według trybu z ustawień i sam przełącza się na następnego, gdy coś pójdzie nie tak.
 
 | Tryb | Kolejność prób |
@@ -231,7 +236,7 @@ Historia rozmowy jest w formacie wspólnym (`ai/llm/Model.kt`), więc zmiana mod
 
 **Klucze** (wpisuje się je w aplikacji – przytrzymaj palec na oczach):
 - **Gemini** – darmowy pakiet z [Google AI Studio](https://aistudio.google.com/apikey); domyślny model `gemini-flash-latest`. W darmowym pakiecie Google może używać danych do ulepszania produktów.
-- **OpenRouter** – [openrouter.ai/keys](https://openrouter.ai/keys); domyślnie `openrouter/free` (OpenRouter sam wybiera dostępny darmowy model). Darmowe modele: ok. 20 zapytań/min i 50/dzień (1000/dzień po jednorazowym doładowaniu 10 USD). Gdy wybrany model nie obsługuje narzędzi, aplikacja rozmawia z nim bez gestów.
+- **OpenRouter** – [openrouter.ai/keys](https://openrouter.ai/keys); domyślnie `openrouter/free`. Router nie ponawia poleceń po usunięciu narzędzi. Do analizy obrazu wybiera jedynie modele z rozpoznaną obsługą obrazu. Sam test tekstowy nie potwierdza zgodności z narzędziami.
 - **Claude** – płatne API z [console.anthropic.com](https://console.anthropic.com/). Subskrypcja Claude Pro **nie** obejmuje API.
 
 **Nowy dostawca** (np. Gemini Nano offline na Fold8 Ultra, lokalny model, Mistral): klasa implementująca `LlmProvider` (`buildBody` / `parse` dla formatu API) + wpis na liście w `DeskMateBrain` + test w `ProviderFormatTest`.

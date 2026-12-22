@@ -68,14 +68,20 @@ data class ConfigDraft(
     val cameraPip: Boolean, val debug: Boolean,
     val logRepo: String, val logToken: String, val logAuto: Boolean,
     val screenUrl: String, val screenToken: String,
+    val policy: Settings.AiPolicy = Settings.AiPolicy(),
 ) {
-    /** Zapisuje do ustawień; zwraca true, gdy zmieniła się usługa mowy (trzeba ją przeładować). */
-    fun save(s: Settings): Boolean {
-        val speechChanged = stt != s.sttService || tts != s.ttsEngine
+    fun saveModels(s: Settings) {
+        s.aiPolicy = policy
         s.routerMode = mode
         s.geminiKey = geminiKey; s.geminiModel = geminiModel
         s.openRouterKey = orKey; s.openRouterModel = orModel
         s.claudeKey = claudeKey; s.claudeModel = claudeModel
+    }
+
+    /** Zapisuje do ustawień; zwraca true, gdy zmieniła się usługa mowy (trzeba ją przeładować). */
+    fun save(s: Settings): Boolean {
+        val speechChanged = stt != s.sttService || tts != s.ttsEngine
+        saveModels(s)
         s.mcpServersJson = McpServerConfig.listToJson(mcpServers)
         s.homeCity = city
         s.sttService = stt; s.ttsEngine = tts; s.bargeInVoice = bargeIn
@@ -94,6 +100,7 @@ data class ConfigDraft(
             s.liveVoice, s.liveModel, s.liveVoiceName, s.wakeWord,
             s.showCameraPreview, s.debugMode,
             s.logRepo, s.logToken, s.logAutoUpload, s.screenHelperUrl, s.screenHelperToken,
+            s.aiPolicy,
         )
     }
 }
@@ -274,8 +281,19 @@ private fun ModelsSection(d: ConfigDraft, set: (ConfigDraft) -> Unit, actions: S
     val scope = rememberCoroutineScope()
     var result by remember { mutableStateOf<List<String>?>(null) }
     var testing by remember { mutableStateOf(false) }
-    Group(Sec.MODELS.title, "Kolejność w trybie Automatycznie: Gemini → OpenRouter → Claude (płatny, tylko gdy ma klucz).") {
-        Label("Tryb wyboru modelu")
+    Group(Sec.MODELS.title, "Automatycznie: Gemini → darmowy OpenRouter → płatne Claude API. Potrzebny jest klucz i zgoda na dostawcę.") {
+        val policy = d.policy
+        val google = d.geminiKey.isNotBlank() && policy.allows("gemini", d.orModel)
+        Hint("Głos: ${if (d.live && google) "Gemini Live" else "tryb zwykły"}\n" +
+            "Tryb zwykły / zapasowy: ${d.mode.label}\n" +
+            "Wyszukiwanie z AI: ${if (google) "Gemini" else "wyłączone"}")
+        Label("Wszystkie wywołania AI")
+        Toggle("Zezwól na Gemini (także Live i wyszukiwanie)", policy.gemini) { set(d.copy(policy = policy.copy(gemini = it))) }
+        Toggle("Zezwól na OpenRouter", policy.openRouter) { set(d.copy(policy = policy.copy(openRouter = it))) }
+        Toggle("Zezwól na Claude API", policy.claude) { set(d.copy(policy = policy.copy(claude = it))) }
+        Toggle("Blokuj płatne i nieznane koszty", policy.blockPaid) { set(d.copy(policy = policy.copy(blockPaid = it))) }
+        Hint("Blokada dopuszcza tylko openrouter/free i modele OpenRouter z końcówką :free. Nie znamy taryfy konta Gemini. Aplikacja nie kontroluje rachunku operatora.")
+        Label("Model w trybie zwykłym")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             LlmRouter.Mode.entries.forEach { m ->
                 FilterChip(selected = d.mode == m, onClick = { set(d.copy(mode = m)) }, label = { Text(m.label) })
@@ -291,18 +309,14 @@ private fun ModelsSection(d: ConfigDraft, set: (ConfigDraft) -> Unit, actions: S
         Secret("Klucz Claude API", d.claudeKey) { set(d.copy(claudeKey = it)) }
         Field("Model Claude", d.claudeModel) { set(d.copy(claudeModel = it)) }
         OutlinedButton(enabled = !testing, onClick = {
-            // test działa na wpisanych wartościach – zapisujemy same klucze modeli
-            settings.routerMode = d.mode
-            settings.geminiKey = d.geminiKey; settings.geminiModel = d.geminiModel
-            settings.openRouterKey = d.orKey; settings.openRouterModel = d.orModel
-            settings.claudeKey = d.claudeKey; settings.claudeModel = d.claudeModel
+            d.saveModels(settings)
             testing = true
             result = listOf("Sprawdzam…")
             scope.launch {
                 result = runCatching { actions.testModels() }.getOrElse { listOf("Błąd testu: ${it.message}") }
                 testing = false
             }
-        }) { Text(if (testing) "Sprawdzam…" else "Testuj połączenie z modelami") }
+        }) { Text(if (testing) "Sprawdzam…" else "Zapisz modele i ograniczenia AI, potem testuj") }
         result?.forEach { Hint(it) }
     }
 }

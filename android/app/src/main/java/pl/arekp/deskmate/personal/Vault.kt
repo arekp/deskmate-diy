@@ -31,7 +31,7 @@ internal fun openRow(key: SecretKey, id: String, bytes: ByteArray): JSONObject {
 }
 
 internal class Vault(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "personal.db").absolutePath, null, 1,
+    context, File(context.noBackupFilesDir, "personal.db").absolutePath, null, 2,
     { error("Uszkodzona baza pamięci") }
 ) {
     private val keys by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
@@ -47,10 +47,15 @@ internal class Vault(context: Context) : SQLiteOpenHelper(
         }
         db.execSQL("CREATE TABLE records(profileId TEXT NOT NULL DEFAULT 'owner', id TEXT PRIMARY KEY, expiry INTEGER, data BLOB NOT NULL)")
         Rows(db, key()).settings(JSONObject())
+        createOperations(db)
     }
 
+    private fun createOperations(db: SQLiteDatabase) =
+        db.execSQL("CREATE TABLE operations(id TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL)")
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Brak migracji $oldVersion → $newVersion")
+        check(oldVersion == 1 && newVersion == 2)
+        createOperations(db)
     }
 
     fun <T> transaction(block: Rows.(JSONObject) -> T): T {
@@ -72,6 +77,17 @@ internal class Vault(context: Context) : SQLiteOpenHelper(
 }
 
 internal class Rows(private val db: SQLiteDatabase, private val key: SecretKey) {
+    // Potwierdzenia przeżywają również clear(): spóźniona próba nie odtworzy wpisu.
+    fun receipt(id: String): JSONObject? =
+        db.rawQuery("SELECT data FROM operations WHERE id=?", arrayOf(id)).use {
+            if (it.moveToFirst()) openRow(key, "operation:$id", it.getBlob(0)) else null
+        }
+
+    fun record(id: String, data: JSONObject) {
+        db.execSQL("INSERT OR REPLACE INTO operations(id,data) VALUES(?,?)",
+            arrayOf(id, seal(key, "operation:$id", data)))
+    }
+
     fun prefs() = db.rawQuery("SELECT data FROM records WHERE id=?", arrayOf(PREFS)).use {
         check(it.moveToFirst())
         openRow(key, PREFS, it.getBlob(0))
