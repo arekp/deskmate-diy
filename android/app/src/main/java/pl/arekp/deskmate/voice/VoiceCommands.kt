@@ -1,11 +1,64 @@
 package pl.arekp.deskmate.voice
 
 import java.util.Locale
+import org.json.JSONObject
 
 /**
  * Polecenia głosowe obsługiwane lokalnie, bez pytania modelu AI.
  */
 object VoiceCommands {
+    data class Action(val tool: String, val args: JSONObject, val confirmation: String? = null)
+
+    private val wake = Regex("""^(?:alfredzie|alfred)\b[,\s]*""", RegexOption.IGNORE_CASE)
+    private val duration = Regex(
+        """(?:(?:ustaw |włącz |uruchom )?(?:minutnik|timer) (?:na )?|przypomnij mi za )([1-9]\d{0,5}|jedną|dwie|trzy|cztery|pięć|dziesięć|piętnaście|pół) (sekund[ayę]?|minut[ayę]?|godzin[ayę]?)(?:[,:]? (.+))?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val note = Regex("""(?:zapisz notatkę|dodaj notatkę|zanotuj)[,:]?\s+(.+)""", RegexOption.IGNORE_CASE)
+    private fun clean(text: String) = text.trim().replaceFirst(wake, "").trimEnd('.', '?', '!', ' ')
+
+    fun action(text: String): Action? {
+        val command = clean(text)
+        note.matchEntire(command)?.let {
+            val body = it.groupValues[1].trim()
+            return Action("note_save", JSONObject().put("title", body.take(60)).put("text", body), "Notatka zapisana.")
+        }
+        duration.matchEntire(command)?.let {
+            val (_, amount, unit, label) = it.groupValues
+            val reminder = command.startsWith("przypomnij", ignoreCase = true)
+            if (!reminder && label.isNotBlank()) return null
+            val scale = when {
+                unit.startsWith("min", true) -> 60
+                unit.startsWith("godz", true) -> 3600
+                else -> 1
+            }
+            val seconds = when (amount.lowercase()) {
+                "pół" -> if (scale == 3600) 1800 else return null
+                "jedną" -> scale
+                "dwie" -> 2 * scale
+                "trzy" -> 3 * scale
+                "cztery" -> 4 * scale
+                "pięć" -> 5 * scale
+                "dziesięć" -> 10 * scale
+                "piętnaście" -> 15 * scale
+                else -> (amount.toIntOrNull() ?: return null) * scale.toLong()
+            }
+            val args = JSONObject().put("seconds", seconds).put("label", label.ifBlank { if (reminder) "Przypomnienie" else "Minutnik" })
+            return Action("set_timer", args, if (reminder) "Przypomnę za $amount $unit." else "Minutnik ustawiony na $amount $unit.")
+        }
+        val media = when (command.lowercase()) {
+            "pogoda", "jaka pogoda", "jaka jest pogoda", "jaka dziś pogoda", "jaka jest dziś pogoda" ->
+                return Action("get_weather", JSONObject().put("days", 1))
+            "włącz radio", "uruchom radio" -> "radio"
+            "włącz muzykę", "odtwórz muzykę" -> "queue"
+            "pauza", "wstrzymaj muzykę", "wstrzymaj radio" -> "pause"
+            "wznów muzykę", "wznów radio" -> "play"
+            "następny utwór" -> "next"
+            "wyłącz muzykę", "wyłącz radio" -> "stop"
+            else -> return null
+        }
+        return Action("media_control", JSONObject().put("action", media))
+    }
 
     /**
      * "tryb debug", "włącz debug", "pokaż informacje techniczne" → true,
@@ -26,10 +79,13 @@ object VoiceCommands {
      * Pytania o godzinę i datę – odpowiedź od razu, bez modelu AI. Null, gdy to inne pytanie.
      */
     fun localAnswer(text: String, now: java.time.LocalDateTime = java.time.LocalDateTime.now()): String? {
-        val t = text.lowercase(Locale.forLanguageTag("pl"))
+        val t = clean(text).lowercase(Locale.forLanguageTag("pl"))
         if (t.split(Regex("\\s+")).size > 7) return null
         val pl = Locale.forLanguageTag("pl-PL")
         return when {
+            t in setOf("cześć", "hej", "dzień dobry", "witaj", "dobry wieczór") -> "Cześć! Słucham."
+            t in setOf("pomoc", "co potrafisz", "co umiesz") ->
+                "Zapytaj o godzinę, datę lub pogodę. Możesz też powiedzieć: ustaw minutnik na pięć minut, zanotuj kupić chleb albo włącz radio."
             Regex("któr(a|ej) (jest )?godzin|ile (jest )?czasu|jaka (jest )?godzina").containsMatchIn(t) ->
                 "Jest ${now.format(java.time.format.DateTimeFormatter.ofPattern("H:mm"))}."
             Regex("jaki (dziś|dzisiaj|mamy|jest)( dzisiaj| dziś)? (dzień|data)|któr(y|ego) (dziś|dzisiaj|jest|mamy)|jaka (jest )?(dziś |dzisiaj )?data").containsMatchIn(t) ->

@@ -2,12 +2,16 @@
 
 ## Asystent – pierwsze uruchomienie A1–B5
 
+Bez klucza AI dotknij ekranu i powiedz „Co potrafisz?”. Spróbuj „Która godzina?”, „Jaka jest pogoda?”, „Ustaw minutnik na pięć minut”, „Przypomnij mi za 10 minut o herbacie”, „Zanotuj kupić chleb”, „Włącz radio”. Minutniki, przypomnienia i notatki wymagają odblokowanego telefonu i profilu właściciela w **Pamięć i zwyczaje**. Zezwól na powiadomienia, wpisz miasto w ustawieniach pogody, dodaj stację lub pliki muzyczne w **Muzyka i start**.
+
+W trybie zwykłym te polecenia nie wymagają modelu językowego. Pogoda i radio potrzebują internetu, a rozpoznawanie mowy zależy od wybranej usługi Androida. Jeśli skonfigurujesz Gemini Live, głos domyślnie trafia do Gemini. Aby pozostać w trybie zwykłym, wyłącz rozmowę na żywo w **Mowa**.
+
 Na ekranie oczu wybierz **Asystent**. Długie przytrzymanie otwiera ustawienia. **Prywatność** zamyka rozmowę, zatrzymuje odtwarzanie i blokuje ponowne uruchomienie kamery i mikrofonu także po restarcie, jeśli zapis ustawienia się powiódł. Wyłącz ją ręcznie. W tym trybie nadal można otworzyć lokalną pamięć i alarmy.
 
 1. **Pamięć i zwyczaje:** na odblokowanym telefonie włącz profil właściciela. Gość nie ma dostępu do pamięci ani agendy. Profil jest wyborem na ekranie, nie osobnym uwierzytelnieniem. Możesz dodać fakty, notatki, hobby i rocznice. Dziennik (30 dni), inicjatywy i przekazywanie wyników modelowi wymagają osobnych zgód. Rozmowa z modelem w chmurze nie jest lokalna. Inicjatywy mogą odczytać treść notatki na głos.
 2. **Alarmy i kalendarz:** włącz powiadomienia. Bez specjalnego dostępu do dokładnych alarmów czas dostarczenia jest przybliżony. Zaznacz kalendarze dostępne na telefonie (również zsynchronizowane z Google). Głosowa obsługa agendy wymaga zgody na dane w chmurze.
 3. **Muzyka i start:** wybierz pliki audio lub zapisz adres HTTPS strumienia. Podczas odtwarzania użyj dotyku zamiast słowa budzącego. Przejście w tło zatrzymuje odtwarzanie. Zwykły telefon po rozruchu może wymagać otwarcia powiadomienia; nie jest to instalacja w trybie kiosku.
-4. **Osoby:** opcjonalnie zaimportuj zaufany model cech twarzy TFLite (FLOAT32, wejście `[1,N,N,3]`, N=96–224, wyjście `[1,D]`, D=64–1024). Nie ma go w APK. Zapisz jeden profil z trzech ujęć. Dopasowanie służy wyłącznie do powitania, nie odblokowuje pamięci. Usuń wzorzec osobno w tej samej zakładce.
+4. **Osoby → Pobierz i wczytaj** – opcjonalne powitanie po imieniu. Alfred pobierze MobileFaceNet (5 MB) i sprawdzi sumę SHA-256 przed wczytaniem. Możesz też [pobrać model ręcznie](https://raw.githubusercontent.com/estebanuri/face_recognition/dbf9732725cf1ab6e06b412651bb4858b5dfe0df/android/app/src/main/assets/mobile_face_net.tflite) i użyć **Wybierz plik z telefonu → Pobrane**. Wpisz imię, potwierdź zgodę i spójrz w kamerę na trzy ujęcia. Rozpoznawanie działa na telefonie, nie odblokowuje pamięci. Wzorzec usuniesz w tej samej zakładce. Do zwykłego wykrywania twarzy i rozmowy ten plik nie jest potrzebny.
 
 Poniższy opis dotyczy `main` (`f5b8b0c`). Kryteria odbioru: [Alfred – zakres Orbit](./alfred-orbit.md).
 

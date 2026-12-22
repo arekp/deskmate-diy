@@ -58,7 +58,9 @@ class Agenda(context: Context, private val owner: () -> Boolean, private val clo
             "label", "localDateTime", "zoneId", "offset?")
     )
 
-    private fun tool(key: String, help: String, vararg fields: String) = object : AssistantTool {
+    internal val localTimer = tool("set_timer", "Minutnik na telefonie", "seconds", "label?", localOnly = true)
+
+    private fun tool(key: String, help: String, vararg fields: String, localOnly: Boolean = false) = object : AssistantTool {
         override val name = key
         override val description = help
         override val inputSchema = objectSchema(*fields.map {
@@ -71,15 +73,19 @@ class Agenda(context: Context, private val owner: () -> Boolean, private val clo
                 if (id.isNullOrBlank()) return ToolResult.text("Brak identyfikatora operacji.", true)
                 WriteOperation(id, key, input)
             }
-            return execute(key, input, true, op)
+            return execute(key, input, !localOnly, op)
         }
     }
 
     private suspend fun execute(key: String, args: JSONObject, voice: Boolean, op: WriteOperation? = null) = withContext(Dispatchers.IO) {
         try {
-            checkAccess(voice)
-            val text = perform(key, args, voice, op) { ensureActive(); checkAccess(voice) }
-            checkAccess(voice)
+            fun validate() {
+                if (op != null && Privacy.active(app)) reject("Tryb prywatności jest włączony.")
+                checkAccess(voice)
+            }
+            validate()
+            val text = perform(key, args, voice, op) { ensureActive(); validate() }
+            validate()
             ToolResult.text(text)
         } catch (e: CancellationException) {
             throw e

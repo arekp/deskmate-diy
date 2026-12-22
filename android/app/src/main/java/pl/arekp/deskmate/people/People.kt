@@ -16,8 +16,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.face.Face
 import kotlinx.coroutines.flow.Flow
@@ -25,12 +27,21 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import pl.arekp.deskmate.Privacy
+import pl.arekp.deskmate.ai.llm.HttpJson
+import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.abs
+
+private const val MODEL_URL = "https://raw.githubusercontent.com/estebanuri/face_recognition/dbf9732725cf1ab6e06b412651bb4858b5dfe0df/android/app/src/main/assets/mobile_face_net.tflite"
+private const val MODEL_SHA256 = "b67366e085ec9f6c2afb05c10397a46edeb823367abaec77f64f5ce946ac2847"
 
 private object LocalModelDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
@@ -97,37 +108,55 @@ class People(context: Context) {
         worker.shutdown()
     }
 
-    @Synchronized private fun load(uri: Uri? = null) {
-        if (closed || busy || Privacy.active(app) || (uri != null && saved)) return
+    private fun copyModel(input: InputStream, target: File, verify: Boolean) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        target.outputStream().use { out ->
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                check(!closed && !Privacy.active(app))
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                require(total <= FaceModel.MAX_BYTES)
+                digest.update(buf, 0, n)
+                out.write(buf, 0, n)
+            }
+        }
+        if (verify && digest.digest().joinToString("") { "%02x".format(it) } != MODEL_SHA256)
+            throw IOException("Niezgodna suma kontrolna modelu")
+    }
+
+    @Synchronized private fun load(uri: Uri? = null, download: Boolean = false) {
+        val importing = download || uri != null
+        if (closed || busy || Privacy.active(app) || (importing && saved)) return
         attempted = true
-        if (uri == null && (!file.exists() || ready)) return
+        if (!importing && (!file.exists() || ready)) return
+        message = if (download) "Pobieram i sprawdzam plik…" else "Wczytuję model…"
         busy = true
         submit {
             val incoming = File(file.parentFile, "people.incoming")
             try {
                 check(!Privacy.active(app))
-                if (uri != null) {
-                    require(uri.scheme == "content")
-                    app.contentResolver.openInputStream(uri)!!.use { input ->
-                        incoming.outputStream().use { out ->
-                            val buf = ByteArray(8192)
-                            var total = 0L
-                            while (!closed && !Privacy.active(app)) {
-                                val n = input.read(buf)
-                                if (n == -1) break
-                                total += n
-                                require(total <= FaceModel.MAX_BYTES)
-                                out.write(buf, 0, n)
-                            }
-                        }
+                if (download) {
+                    val call = HttpJson.client.newCall(Request.Builder().url(MODEL_URL).build())
+                    call.timeout().timeout(60, TimeUnit.SECONDS)
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                        val body = response.body ?: throw IOException("Brak pliku")
+                        copyModel(body.byteStream(), incoming, verify = true)
                     }
+                } else if (uri != null) {
+                    require(uri.scheme == "content")
+                    val stream = app.contentResolver.openInputStream(uri) ?: throw IOException("Brak pliku")
+                    stream.use { copyModel(it, incoming, verify = false) }
                 }
                 check(!closed && !Privacy.active(app))
-                val candidate = FaceModel(app, if (uri == null) file else incoming)
+                val candidate = FaceModel(app, if (importing) incoming else file)
                 try {
                     check(!closed && !Privacy.active(app))
                     val restored = if (store.exists) store.load(candidate) else null
-                    if (uri != null) check(incoming.renameTo(file))
+                    if (importing) check(incoming.renameTo(file))
                     model?.close()
                     model = candidate
                     profile = restored
@@ -137,6 +166,9 @@ class People(context: Context) {
                     candidate.close()
                     throw e
                 }
+            } catch (_: IOException) {
+                message = if (download) "Nie udało się pobrać lub sprawdzić pliku. Sprawdź internet i spróbuj ponownie."
+                else "Nie udało się odczytać pliku. Wybierz go ponownie z folderu Pobrane."
             } catch (_: Exception) {
                 message = "Nie udało się wczytać modelu lub wzorca. Sprawdź plik i Usługi Google Play."
             } finally {
@@ -227,6 +259,7 @@ class People(context: Context) {
     @Composable
     fun Panel() {
         var name by remember { mutableStateOf("") }
+        val links = LocalUriHandler.current
         val picker = rememberLauncherForActivityResult(LocalModelDocument) { uri ->
             if (uri != null) load(uri)
         }
@@ -237,7 +270,8 @@ class People(context: Context) {
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Powitanie jednej osoby • tylko lokalnie, bez uwierzytelniania")
+            Text("Poznajmy się • opcjonalne powitanie po imieniu")
+            Text("Do rozmowy i wykrywania twarzy nic nie musisz pobierać. Powitanie nie odblokowuje telefonu ani pamięci.")
             Text("Za zgodą osoby zapisujemy zaszyfrowane imię i wzorzec z 3 ujęć, bez zdjęć.")
             if (privacy) Text("Prywatność: kamera i import wyłączone.")
             if (busy) Text("Proszę czekać…")
@@ -246,12 +280,25 @@ class People(context: Context) {
                 Text("Wzorzec zapisany. Usuń go przed zmianą modelu.")
                 Button(onClick = ::delete, enabled = !busy) { Text("Usuń wzorzec i imię") }
             } else if (!privacy && enrolling == null) {
-                Text("Wybierz zaufany model cech twarzy TFLite do 32 MiB. Sprawdź licencję i jakość. " +
-                    "FLOAT32 RGB [1,N,N,3], N=96–224, zakres −1…1 → FLOAT32 [1,64–1024].")
-                Button(onClick = { if (!Privacy.active(app)) picker.launch(arrayOf("*/*")) }, enabled = !busy) {
-                    Text("Importuj model")
+                if (!ready) {
+                    Text("Pobierz raz MobileFaceNet z GitHub (estebanuri, 5 MB). Twarz rozpoznaję na telefonie.")
+                    Button(onClick = { load(download = true) }, enabled = !busy) {
+                        Text("Pobierz i wczytaj")
+                    }
+                    TextButton(enabled = !busy, onClick = {
+                        if (!Privacy.active(app)) try {
+                            links.openUri(MODEL_URL)
+                        } catch (_: IllegalArgumentException) {
+                            message = "Nie można otworzyć linku. Użyj przycisku „Pobierz i wczytaj”."
+                        }
+                    }) { Text("Pobierz ręcznie w przeglądarce") }
+                    Text("Jeśli pobierasz ręcznie, wybierz mobile_face_net.tflite z folderu Pobrane. Używaj tylko zaufanych plików.")
+                }
+                TextButton(onClick = { if (!Privacy.active(app)) picker.launch(arrayOf("*/*")) }, enabled = !busy) {
+                    Text(if (ready) "Zmień plik modelu" else "Wybierz plik z telefonu")
                 }
                 if (ready) {
+                    Text("Wpisz imię, potwierdź zgodę i spójrz prosto w kamerę.")
                     OutlinedTextField(name, { if (it.length <= 24) name = it }, label = { Text("Imię") }, singleLine = true)
                     Button(enabled = !busy && name.trim().matches(Regex("[\\p{L}]+(?:[ -][\\p{L}]+)*")), onClick = {
                         val chosen = name.trim()

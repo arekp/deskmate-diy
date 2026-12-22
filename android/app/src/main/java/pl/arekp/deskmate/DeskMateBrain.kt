@@ -262,8 +262,8 @@ class DeskMateBrain(private val activity: ComponentActivity) {
                 refreshStatus()
             }
         }
-        if (!router.isAnyConfigured()) {
-            _ui.update { it.copy(caption = "Przytrzymaj palec na ekranie, żeby wpisać klucz Gemini / OpenRouter / Claude") }
+        if (!useLive() && !router.isAnyConfigured()) {
+            _ui.update { it.copy(caption = "Cześć! Powiedz „Alfred, co potrafisz?”") }
         }
         conversationJob = scope.launch { conversationLoop() }
         scope.launch { sleepWatcher() }
@@ -814,13 +814,50 @@ class DeskMateBrain(private val activity: ComponentActivity) {
         respond(heard)
     }
 
+    private suspend fun performLocal(action: VoiceCommands.Action): String {
+        if (action.tool in setOf("set_timer", "note_save") && !memory.owner()) {
+            return "Odblokuj telefon i włącz profil właściciela w ustawieniach Pamięć i zwyczaje."
+        }
+        val tool = if (action.tool == "set_timer") agenda.localTimer
+            else builtInTools.singleOrNull { it.name == action.tool } ?: return "Ta funkcja jest niedostępna."
+        if (action.tool == "get_weather" && settings.homeCity.isBlank()) {
+            return "Wpisz swoją miejscowość w ustawieniach pogody."
+        }
+        val result = try {
+            turn.guard(tool).run(action.args)
+        } catch (e: pl.arekp.deskmate.ai.llm.ProviderException) {
+            DiagLog.w("Lokalnie", "${action.tool}: ${e.kind}")
+            return "Nie udało się pobrać pogody. Sprawdź połączenie z internetem."
+        } catch (e: java.io.IOException) {
+            DiagLog.w("Lokalnie", "${action.tool}: ${e.javaClass.simpleName}")
+            return "Nie udało się wykonać polecenia. Sprawdź połączenie."
+        }
+        if (result.isError) return result.text
+        if (action.tool == "set_timer" && result.text.endsWith("przybliżony")) {
+            return "${action.confirmation} Telefon może powiadomić z opóźnieniem."
+        }
+        return action.confirmation ?: result.text
+    }
+
     private suspend fun respond(heard: String) {
         val owner = conversation
         val current = turn
         liveHandle = null
         _ui.update { it.copy(caption = "„$heard”", ticker = it.ticker.copy(heard = heard)) }
 
-        // Polecenia i pytania obsługiwane lokalnie, bez modelu AI (od razu)
+        val action = VoiceCommands.action(heard)
+        if (action != null) {
+            setEmotion(Emotion.THINKING)
+            setActivity(Activity.THINKING)
+            val reply = try { performLocal(action) } finally { setActivity(Activity.IDLE) }
+            if (current !== turn || owner !== conversation || paused || Privacy.active(activity)) return
+            setEmotion(Emotion.NEUTRAL)
+            _ui.update { it.copy(caption = reply) }
+            answerWasCut = speakInterruptible(reply)
+            // Nie przenoś treści lokalnych notatek ani przypomnień do historii wysyłanej do AI.
+            return
+        }
+
         if (VoiceCommands.isStop(heard)) {
             player.stop()
             event("Zatrzymano")
@@ -835,9 +872,13 @@ class DeskMateBrain(private val activity: ComponentActivity) {
             speakInterruptible(if (on) "Tryb debug włączony." else "Tryb debug wyłączony.")
             return
         }
-        VoiceCommands.localAnswer(heard)?.let { local ->
-            owner.record(heard, local)
-            journal(heard, local)
+        val localAnswer = VoiceCommands.localAnswer(heard)
+        if (localAnswer != null || !router.isAnyConfigured()) {
+            val local = localAnswer ?: "Rozumiem podstawowe polecenia. Powiedz „co potrafisz”. Do swobodnej rozmowy włącz AI w ustawieniach."
+            if (localAnswer != null) {
+                owner.record(heard, local)
+                journal(heard, local)
+            }
             tech("LLM czas", "0 ms (odpowiedź lokalna)")
             setEmotion(Emotion.HAPPY, holdMs = 2000)
             _ui.update { it.copy(caption = local) }

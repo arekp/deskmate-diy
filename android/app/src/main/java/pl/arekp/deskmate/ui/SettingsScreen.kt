@@ -281,7 +281,7 @@ private fun ModelsSection(d: ConfigDraft, set: (ConfigDraft) -> Unit, actions: S
     val scope = rememberCoroutineScope()
     var result by remember { mutableStateOf<List<String>?>(null) }
     var testing by remember { mutableStateOf(false) }
-    Group(Sec.MODELS.title, "Automatycznie: Gemini → darmowy OpenRouter → płatne Claude API. Potrzebny jest klucz i zgoda na dostawcę.") {
+    Group(Sec.MODELS.title, "Podstawowe polecenia działają bez klucza. Do swobodnej rozmowy dodaj klucz wybranego dostawcy. Automatycznie: Gemini → darmowy OpenRouter → płatne Claude API.") {
         val policy = d.policy
         val google = d.geminiKey.isNotBlank() && policy.allows("gemini", d.orModel)
         Hint("Głos: ${if (d.live && google) "Gemini Live" else "tryb zwykły"}\n" +
