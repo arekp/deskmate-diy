@@ -10,6 +10,23 @@ import pl.arekp.deskmate.voice.VoiceCommands
 
 class DebugModeTest {
 
+    @Test fun localActionsRecognizeWholeCommandsNotQuestionsAboutThem() {
+        val timer = requireNotNull(VoiceCommands.action("Alfred, ustaw minutnik na pięć minut."))
+        assertEquals(300, timer.args.getInt("seconds"))
+        val reminder = requireNotNull(VoiceCommands.action("Przypomnij mi za 2 godziny: kupić mleko"))
+        assertEquals(7200, reminder.args.getInt("seconds"))
+        assertEquals("kupić mleko", reminder.args.getString("label"))
+        assertNull(VoiceCommands.action("Czy mogę ustawić minutnik na 5 minut?"))
+        assertNull(VoiceCommands.action("Ustaw minutnik na 2 minuty i 10 sekund"))
+        assertNull(VoiceCommands.action("Nie włączaj radia"))
+    }
+
+    @Test fun localNoteKeepsNamesAndDoesNotInterpretContentAsACommand() {
+        val note = requireNotNull(VoiceCommands.action("Alfredzie, zanotuj: Stop w Warszawie"))
+        assertEquals("note_save", note.tool)
+        assertEquals("Stop w Warszawie", note.args.getString("text"))
+    }
+
     @Test
     fun techInfoHiddenUnlessDebug() {
         val t = TickerState().withTech("STT", "Google · w chmurze")
