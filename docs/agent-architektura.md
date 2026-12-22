@@ -1,12 +1,12 @@
 # Mózg robota jako agent LLM – koncept architektury
 
-> Status: **wdrażany** – MCP gotowe (7.11.2026), skille i pamięć w kolejnych etapach. Bez zmian w STT, TTS i rozpoznawaniu twarzy – działają i zostają jak są.
+> To **koncepcja docelowa**, nie diagram działającej aplikacji. Obecny przepływ: [architektura](./architektura.md). Sekcja 4 rozdziela wdrożony kod od pomysłów.
 
 ## 1. Idea w jednym zdaniu
 
 Robot ma jednego **agenta** (pętla: myśl → użyj narzędzia → obserwuj → odpowiedz), który dostaje zdarzenia ze świata (mowa, twarz, machanie, dotyk, harmonogram), korzysta z **modeli zewnętrznych przez router** (Gemini → OpenRouter → opcjonalnie Claude) i z **narzędzi z trzech źródeł**: wbudowanych w aplikację, **serwerów MCP**, które dodajesz sam, oraz **skilli** – opisów procesów w Markdown, które agent wczytuje, gdy są potrzebne.
 
-Rozszerzanie robota = dopisanie serwera MCP albo pliku skilla. **Bez przebudowy aplikacji.**
+Już teraz można dołączyć skonfigurowany serwer MCP bez przebudowy aplikacji. Ładowanie skilli Markdown jest w planie.
 
 ## 2. Diagram
 
@@ -87,17 +87,17 @@ Agent widzi jedną listę narzędzi. Rejestr składa ją z:
 
 | Źródło | Co to | Przykłady | Kto dodaje |
 |---|---|---|---|
-| **Wbudowane** | kod w aplikacji, działa bez internetu (poza wyszukiwaniem) | `get_weather`, `web_search`, `look_around`, `robot_gesture`, `remember`/`recall`, `set_timer` | ja (kod) |
+| **Wbudowane** | kod w aplikacji; część operacji potrzebuje internetu | `get_weather`, `web_search`, `look_around`, `remember`/`recall`, `set_timer` | kod aplikacji |
 | **MCP** | zewnętrzne serwery Model Context Protocol; aplikacja jest klientem MCP i sama pobiera listę narzędzi (`tools/list`) | n8n (Twoje workflowy), Home Assistant (dom), Google Calendar, Notion, pliki na PC | **Ty** – w ustawieniach: nazwa, adres URL, token |
 | **Skille** | pliki Markdown z opisem procesu: kiedy użyć, kroki, które narzędzia | „poranny skrót”, „zamów pizzę przez n8n”, „pomoc w nauce angielskiego” | **Ty** – w repozytorium skilli |
 
 Nazwy narzędzi MCP dostają przedrostek serwera (`n8n__uruchom_workflow`), żeby się nie myliły.
 
 ### 3.5 MCP na telefonie
-- Telefon łączy się z serwerami MCP przez **Streamable HTTP** (oficjalne Kotlin SDK MCP ma takiego klienta).
+- Telefon łączy się przez **Streamable HTTP** własnym klientem `McpClient` opartym na OkHttp, nie przez Kotlin SDK.
 - Serwery działające lokalnie na PC (stdio) wystawiasz przez **bramkę HTTP** (np. `mcp-proxy` / `supergateway`) w sieci domowej albo przez Tailscale.
 - Konfiguracja w formacie znanym z innych aplikacji (`mcpServers` w JSON) – do wklejenia w ustawieniach albo pobrania z repozytorium.
-- Każdy serwer: włącz/wyłącz, lista dozwolonych narzędzi, przycisk „Testuj” (jak dla modeli), wpisy w logach (z wyciętymi tokenami).
+- Każdy serwer: włącz/wyłącz i test połączenia. Konfiguracja obejmuje nazwę, URL i opcjonalny token. Nie ma ustawienia listy dozwolonych narzędzi per serwer; zakres ograniczaj na serwerze.
 
 ### 3.6 Skille – procesy opisane w Markdown
 Format zgodny z ideą skilli Claude:
@@ -140,15 +140,19 @@ tools: [calendar__list_events, get_weather, web_search]
 | Skille: format, `load_skill`, wbudowane + z repozytorium | ➕ etap 1–3 |
 | Klient MCP (Streamable HTTP), konfiguracja i test w ustawieniach | ✅ jest (7.11.2026, `mcp/`) – własny lekki klient (OkHttp), bez Kotlin SDK; pierwszy serwer: Home Assistant |
 | Kolejka zdarzeń + skille wyzwalane zdarzeniem (proaktywność) | ➕ etap 3 |
-| Pamięć długa (`remember` / `recall`) | ➕ etap 3 |
+| Pamięć długa (`remember` / `recall`) | ✅ `personal/`: szyfrowana pamięć z dostępem z narzędzi; nie jest automatycznie dołączana do promptu |
+| Harmonogram i proaktywność | ✅ `schedule/` używa alarmów systemowych; `DeskMateBrain` sprawdza inicjatywy z pamięci. Nie uruchamia skilli od zdarzeń. |
+| Gemini Live | ✅ osobna ścieżka audio i narzędzi; `ToolGate` jest współdzielony z trybem zwykłym |
 | Potwierdzanie akcji, limity kosztu | ➕ etap 2–3 |
 | Zadania w tle, wiele agentów, lokalny Gemini Nano (Fold8 Ultra) | ⏳ później |
 
 ## 5. Plan wdrożenia
 
-1. **Etap 1 – fundament**: `AgentRuntime` zamiast `Assistant` (ta sama logika), interfejs `ToolProvider` (wbudowane, skille), parser skilli, narzędzie `load_skill`, 2–3 skille wbudowane (poranny skrót, pogoda+ubiór, „co potrafisz”). Testy jednostkowe.
-2. **Etap 2 – MCP**: klient MCP (Streamable HTTP, Kotlin SDK), ustawienia „Serwery MCP” (dodaj / testuj / lista narzędzi / włącz), import JSON `mcpServers`, potwierdzanie akcji zapisujących. Pierwszy serwer na próbę: **Twój n8n** (ma serwer MCP).
-3. **Etap 3 – proaktywność i pamięć**: kolejka zdarzeń, `triggers` w skillach, pamięć długa, synchronizacja skilli z repozytorium.
+Najpierw [ujednolicenie obu trybów Alfreda](./spojnosc-alfreda.md). Gemini Live pozostaje domyślną ścieżką głosową, a router obsługuje tryb zwykły i zapasowy. Poniższe rozszerzenia nie wymagają zastępowania `Assistant` ani budowy osobnej pamięci.
+
+1. **Skille**: parser, `load_skill` i 2–3 procesy korzystające ze wspólnego katalogu narzędzi (poranny skrót, pogoda+ubiór, „co potrafisz”). Testy jednostkowe.
+2. **Integracje MCP**: kolejne serwery podłączać przez istniejącego klienta i wspólne reguły potwierdzania akcji.
+3. **Proaktywność**: powiązać `triggers` w skillach z istniejącym harmonogramem i pamięcią. Osobno rozważyć synchronizację skilli z repozytorium.
 
 ## 6. Decyzje do podjęcia
 

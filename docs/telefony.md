@@ -1,6 +1,8 @@
 # Telefony: Galaxy S23, Z Fold8 Ultra, Z Flip6
 
-Projekt jest przygotowany pod trzy modele Samsunga. Aplikacja rozpoznaje telefon automatycznie (`DeviceProfile.kt` – po kodzie modelu `Build.MODEL`) i dopasowuje pole widzenia kamery oraz wielkość oczu.
+Profile aplikacji są wybierane po `Build.MODEL` w [`DeviceProfile.kt`](../android/app/src/main/java/pl/arekp/deskmate/DeviceProfile.kt). Profil programowy nie oznacza zgodności z uchwytem ani sprawdzenia wszystkich trybów składania.
+
+**Telefon testowy: Galaxy S23 Ultra (SM-S918B).** Aplikacja wybiera `GALAXY_S23_ULTRA`. Wymiary bez etui to ok. 163,4 × 78,1 × 8,9 mm, masa ok. 234 g. Przed projektowaniem trzeba zmierzyć telefon w etui i położenie cewki. Kask `s23` w [`params.scad`](../hardware/cad/params.scad) ma wymiary zwykłego S23 i **nie mieści Ultra**.
 
 ## Porównanie
 

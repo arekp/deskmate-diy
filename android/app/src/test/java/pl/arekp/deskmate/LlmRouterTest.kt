@@ -7,6 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import pl.arekp.deskmate.ai.llm.ChatRequest
+import pl.arekp.deskmate.ai.llm.ChatMessage
+import pl.arekp.deskmate.ai.llm.ImageData
+import pl.arekp.deskmate.ai.llm.Role
+import pl.arekp.deskmate.ai.llm.ToolSpec
 import pl.arekp.deskmate.ai.llm.ChatResponse
 import pl.arekp.deskmate.ai.llm.ClaudeProvider
 import pl.arekp.deskmate.ai.llm.GeminiProvider
@@ -26,6 +30,9 @@ class LlmRouterTest {
         var configured: Boolean = true,
     ) : LlmProvider {
         override val label: String get() = id
+        override var supportsTools = false
+        override var supportsImages = false
+        var received: ChatRequest? = null
         val failures = ArrayDeque<ProviderException>()
         var calls = 0
         var delayMs = 0L
@@ -33,6 +40,7 @@ class LlmRouterTest {
         override fun isConfigured() = configured
         override suspend fun complete(request: ChatRequest): ChatResponse {
             calls++
+            received = request
             if (delayMs > 0) {
                 try {
                     kotlinx.coroutines.delay(delayMs)
@@ -56,6 +64,49 @@ class LlmRouterTest {
     private val request = ChatRequest("system", emptyList(), emptyList(), 100)
 
     private fun ask() = runBlocking { router.complete(request).provider.id }
+
+    @Test
+    fun toolFailureKeepsToolsAndImageResultRequiresBothCapabilities() = runBlocking {
+        gemini.supportsTools = true
+        openrouter.supportsImages = true
+        claude.supportsTools = true
+        claude.supportsImages = true
+        val tools = request.copy(tools = listOf(ToolSpec("alarm", "", org.json.JSONObject())))
+        gemini.failures += ProviderException(Kind.BAD_REQUEST, "400")
+        assertEquals(claude, router.complete(tools).provider)
+        assertEquals(tools, claude.received)
+        val result = Part.ToolResult("1", "screen", "", listOf(ImageData("image/jpeg", "data")))
+        val followUp = request.copy(messages = listOf(ChatMessage(Role.USER, listOf(result))))
+        assertEquals(claude, router.complete(followUp).provider)
+        assertEquals(1, gemini.calls)
+        assertEquals(0, openrouter.calls)
+        assertEquals(2, claude.calls)
+    }
+
+    @Test
+    fun revocationBeforeFallbackBlocksQueuedProvider() = runBlocking {
+        var enabled = true
+        val guarded = LlmRouter(listOf(gemini, openrouter, claude), { mode }, { now },
+            onEvent = { enabled = false }, allowed = { enabled && it != "claude" })
+        gemini.failures += ProviderException(Kind.BAD_REQUEST, "private")
+        val failure = runCatching { guarded.complete(request) }.exceptionOrNull()
+        assertTrue(failure is LlmRouter.AllProvidersFailed)
+        assertFalse(failure?.message.orEmpty().contains("private"))
+        assertEquals(0, openrouter.calls)
+        assertEquals(0, claude.calls)
+        assertFalse(guarded.isAnyConfigured())
+    }
+
+    @Test
+    fun allowedHedgeCancelsLoserWithoutPaidFallback() = runBlocking {
+        gemini.delayMs = 5_000
+        val guarded = LlmRouter(listOf(gemini, openrouter, claude), { mode }, { now },
+            hedgeMs = 10, allowed = { it != "claude" })
+        assertEquals(openrouter, guarded.complete(request).provider)
+        assertTrue(gemini.cancelled)
+        assertEquals(2, gemini.calls + openrouter.calls)
+        assertEquals(0, claude.calls)
+    }
 
     @Test
     fun auto_prefersFreeProviders() {

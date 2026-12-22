@@ -1,5 +1,7 @@
 # Części do druku 3D – DeskMate DIY („ludzik na nóżce”)
 
+**Dobór telefonu:** profil `s23` dotyczy zwykłego Galaxy S23. Galaxy S23 Ultra (SM-S918B) ma profil w aplikacji, ale nie w tym kasku. Nie drukuj `s23` dla wersji Ultra; przed przygotowaniem osobnego profilu zmierz telefon w etui oraz położenie cewki. Zobacz [telefony i ładowanie](../../docs/telefony.md).
+
 Parametryczne źródła **OpenSCAD** (2021.01 lub nowszy) i gotowe **STL** robota
 w stylu „uroczego robocika”: **obły kask** otaczający telefon (ekran = twarz),
 po bokach **uszy** chowające oś pochylenia, **krótka szyja** z „barkami”,

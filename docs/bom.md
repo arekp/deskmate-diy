@@ -12,7 +12,7 @@ Ceny orientacyjne w PLN (sklepy z elektroniką, Allegro, AliExpress). Wybór ser
 | 4 | Zasilacz USB-C PD 45–65 W | 1 | 60–120 zł | zasila robota i ładowarkę telefonu |
 | 5 | Moduł USB-C PD trigger (wybór 9 V lub 12 V) | 1 | 10–20 zł | wymusza wyższe napięcie z zasilacza |
 | 6 | Przetwornica step-down 5–6 V, min. 3 A (np. XL4015, LM2596 z radiatorem) | 1 | 10–25 zł | **tylko** dla serw |
-| 7 | Przetwornica step-down 5 V / 3 A lub drugi kanał USB z zasilacza | 1 | 10–20 zł | dla ESP32 i ładowarki Qi2 |
+| 7 | Przetwornica step-down 5 V / 3 A lub drugi kanał USB z zasilacza | 1 | 10–20 zł | dla ESP32; pad Anker wymaga odpowiedniego adaptera USB |
 | 8 | Kondensator elektrolityczny 1000 µF / 16 V | 2 | 2 zł | przy serwach (tłumi skoki napięcia) |
 | 9 | Czujnik dotyku TTP223 | 1 | 3–5 zł | opcjonalny „głaskanie” |
 | 10 | Przewody, złącza JST/Dupont, płytka uniwersalna | – | 15 zł | |

@@ -22,12 +22,11 @@ class Assistant(
     private val tools: () -> List<AssistantTool>,
     private val onProviderUsed: (String) -> Unit = {},
 ) {
-    private val history = mutableListOf<ChatMessage>()
-
-    suspend fun ask(userText: String): String {
+    suspend fun ask(userText: String, context: List<ChatMessage> = emptyList()): String {
         if (!router.isAnyConfigured()) {
-            return "Nie mam jeszcze klucza do żadnego modelu. Przytrzymaj palec na ekranie i wpisz klucz Gemini, OpenRouter albo Claude."
+            return "Brak dostępnego modelu. Sprawdź klucze i ograniczenia AI w ustawieniach."
         }
+        val history = context.toMutableList()
         history += ChatMessage.user(userText)
 
         try {
@@ -41,33 +40,26 @@ class Assistant(
                 history += ChatMessage(Role.ASSISTANT, response.parts.ifEmpty { listOf(Part.Text("…")) })
 
                 if (response.toolCalls.isEmpty()) {
-                    trimHistory()
                     return response.text.ifBlank { "Hmm, nie wiem, co powiedzieć." }
                 }
                 history += ChatMessage(Role.USER, response.toolCalls.map { runTool(it) })
             }
-            trimHistory()
             return "Za dużo kroków – spróbuj zapytać prościej."
         } catch (e: CancellationException) {
-            rollbackLastTurn()
             throw e
         } catch (e: LlmRouter.AllProvidersFailed) {
-            DiagLog.e(TAG, e.message ?: "brak odpowiedzi")
-            rollbackLastTurn()
+            DiagLog.e(TAG, "Brak odpowiedzi: ${e.errors.keys}")
             val why = e.errors.entries.joinToString("; ") { (id, err) ->
                 val name = mapOf("gemini" to "Gemini", "openrouter" to "OpenRouter", "claude" to "Claude")[id] ?: id
                 "$name – " + ((err as? ProviderException)?.let { router.describe(it) } ?: "błąd")
             }
-            return if (why.isBlank()) "Żaden model teraz nie odpowiada – sprawdź internet albo limity."
+            return if (why.isBlank()) "Brak dozwolonego modelu obsługującego wymagane funkcje. Sprawdź ustawienia AI."
             else "Żaden model nie odpowiedział. $why. Szczegóły w ustawieniach: Testuj połączenie."
         } catch (e: Exception) {
             DiagLog.e(TAG, "Błąd rozmowy", e)
-            rollbackLastTurn()
-            return "Coś poszło nie tak. Spróbuj jeszcze raz."
+            return "Nie udało się uzyskać odpowiedzi. Sprawdź stan przed ponowną próbą."
         }
     }
-
-    fun reset() = history.clear()
 
     private suspend fun runTool(call: Part.ToolCall): Part.ToolResult {
         val tool = tools().firstOrNull { it.name == call.name }
@@ -84,19 +76,6 @@ class Assistant(
             "Narzędzie ${call.name} → ${if (result.isError) "BŁĄD" else "OK"} ${System.currentTimeMillis() - t0} ms",
         )
         return Part.ToolResult(call.id, call.name, result.text, result.images, result.isError)
-    }
-
-    /** Historia musi zaczynać się od zwykłej wiadomości użytkownika. */
-    private fun trimHistory() {
-        while (history.size > Config.HISTORY_LIMIT) {
-            history.removeAt(0)
-            while (history.isNotEmpty() && !history.first().isPlainUserText) history.removeAt(0)
-        }
-    }
-
-    private fun rollbackLastTurn() {
-        val idx = history.indexOfLast { it.isPlainUserText }
-        if (idx >= 0) while (history.size > idx) history.removeAt(history.size - 1)
     }
 
     private companion object {

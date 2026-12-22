@@ -14,19 +14,25 @@ class ClaudeProvider(
     override val id = ID
     override val label: String get() = "Claude (${model()})"
     override val isFree = false
+    override val supportsTools get() = multimodal.matches(model())
+    override val supportsImages get() = supportsTools
     override fun isConfigured() = apiKey().isNotBlank()
 
     override suspend fun complete(request: ChatRequest): ChatResponse {
-        val json = HttpJson.post(
-            URL,
-            mapOf("x-api-key" to apiKey(), "anthropic-version" to API_VERSION),
-            buildBody(request, model()),
-        )
+        val selected = model()
+        val json = sendChat(request, selected, { model() == selected }) {
+            HttpJson.post(
+                URL,
+                mapOf("x-api-key" to apiKey(), "anthropic-version" to API_VERSION),
+                buildBody(request, selected),
+            )
+        }
         return parse(json)
     }
 
     companion object {
         const val ID = "claude"
+        private val multimodal = Regex("claude-(3(-[57])?-(haiku|sonnet|opus)|(haiku|sonnet|opus)-[45])(-[0-9]+|-latest)*")
         private const val URL = "https://api.anthropic.com/v1/messages"
         private const val API_VERSION = "2023-06-01"
 

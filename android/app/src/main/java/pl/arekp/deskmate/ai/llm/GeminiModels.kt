@@ -31,7 +31,7 @@ object GeminiModels {
         (listOfNotNull(working.takeIf { it != null && configuredFailed.contains(configured) }) + configured + FREE_TIER)
             .filter { it.isNotBlank() }.distinct()
 
-    private val configuredFailed = mutableSetOf<String>()
+    private val configuredFailed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Czy ten błąd znaczy „ten model nie ma u Ciebie limitu / nie istnieje” – warto spróbować innego modelu. */
     fun isModelProblem(e: ProviderException): Boolean =
@@ -59,24 +59,25 @@ object GeminiModels {
             try {
                 val r = call(m)
                 if (m != configured) {
-                    if (working != m) DiagLog.i("Gemini", "Model $configured bez limitu – używam $m")
-                    configuredFailed += configured
-                    working = m
+                    rememberSuccess {
+                        configuredFailed.add(configured)
+                        working = m
+                    }
                 }
                 return r to m
             } catch (e: ProviderException) {
                 if (!isModelProblem(e)) throw e
-                DiagLog.w("Gemini", "Model $m: ${e.kind} ${e.detail.take(80)} – próbuję następny")
+                DiagLog.w("Gemini", "Zmiana modelu: ${e.kind}")
                 if (e.kind != ProviderException.Kind.RATE_LIMIT && e.kind != ProviderException.Kind.QUOTA) allQuota = false
                 if (!ProviderException.isDailyQuota(e)) allDaily = false
                 maxRetryMs = maxOf(maxRetryMs, e.retryAfterMs ?: 0L)
                 last = e
             }
         }
-        if (allQuota && last != null) {
+        if (allQuota && last != null) rememberFailure {
             if (allDaily) {
                 accountBlockedUntil = clock() + ACCOUNT_COOLDOWN_MS
-                accountBlockReason = "dzienny limit Gemini wyczerpany: ${last.detail.take(60)}"
+                accountBlockReason = "dzienny limit Gemini wyczerpany"
                 DiagLog.w("Gemini", "Limit dzienny na wszystkich modelach – Gemini wstrzymany na 10 min")
             } else {
                 // limit na minutę – Google mówi, ile czekać (zwykle kilkadziesiąt sekund)

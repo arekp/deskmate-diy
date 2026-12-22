@@ -22,11 +22,21 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import pl.arekp.deskmate.Privacy
 import pl.arekp.deskmate.ai.*
+import pl.arekp.deskmate.personal.WriteOperation
 import java.time.*
 
 class Agenda(context: Context, private val owner: () -> Boolean, private val cloud: () -> Boolean) {
     private val app = context.applicationContext
     private val scheduler = Scheduler(app)
+    init {
+        // Proces mógł zakończyć się między zapisem pliku a rejestracją alarmu.
+        CoroutineScope(Dispatchers.IO).launch {
+            try { scheduler.update() }
+            catch (e: Exception) {
+                pl.arekp.deskmate.DiagLog.e("Alarmy", "Nie udało się wznowić alarmów: ${e.javaClass.simpleName}")
+            }
+        }
+    }
     private val calendar = scheduler.meetings
     private val lock = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private fun unlocked() = owner() && !lock.isDeviceLocked && !lock.isKeyguardLocked
@@ -55,13 +65,20 @@ class Agenda(context: Context, private val owner: () -> Boolean, private val clo
             val field = it.removeSuffix("?")
             field to JSONObject().put("type", if (field == "seconds" || field == "minutes") "integer" else "string")
         }.toTypedArray(), required = fields.filterNot { it.endsWith("?") })
-        override suspend fun run(input: JSONObject) = execute(key, input, true)
+        override suspend fun run(input: JSONObject): ToolResult {
+            val op = if (key == "alarm_list" || key == "calendar_day") null else {
+                val id = currentCoroutineContext()[OperationId]?.value
+                if (id.isNullOrBlank()) return ToolResult.text("Brak identyfikatora operacji.", true)
+                WriteOperation(id, key, input)
+            }
+            return execute(key, input, true, op)
+        }
     }
 
-    private suspend fun execute(key: String, args: JSONObject, voice: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun execute(key: String, args: JSONObject, voice: Boolean, op: WriteOperation? = null) = withContext(Dispatchers.IO) {
         try {
             checkAccess(voice)
-            val text = perform(key, args, voice)
+            val text = perform(key, args, voice, op) { ensureActive(); checkAccess(voice) }
             checkAccess(voice)
             ToolResult.text(text)
         } catch (e: CancellationException) {
@@ -69,28 +86,30 @@ class Agenda(context: Context, private val owner: () -> Boolean, private val clo
         } catch (e: Exception) {
             ToolResult.text(when (e) {
                 is AgendaError -> e.message.orEmpty()
-                is SecurityException -> "Brak uprawnień."
+                is SecurityException -> if (op != null) UNKNOWN else "Brak uprawnień."
                 is DateTimeException, is ArithmeticException, is org.json.JSONException -> "Sprawdź datę, godzinę, strefę i parametry."
-                else -> "Usługa niedostępna. Sprawdź listę przed ponowieniem."
+                else -> if (op != null) UNKNOWN else "Usługa niedostępna. Sprawdź listę przed ponowieniem."
             }, true)
         }
     }
 
-    private fun perform(key: String, args: JSONObject, voice: Boolean): String {
+    private fun perform(key: String, args: JSONObject, voice: Boolean, op: WriteOperation?, guard: () -> Unit): String {
         val label = args.optString("label").trim().take(160)
         fun instant() = localInstant(args.getString("localDateTime"), args.getString("zoneId"), args.optString("offset"))
         fun number(field: String) = args.optString(field).toLongOrNull() ?: reject("Podaj liczbę całkowitą.")
         if (key == "calendar_add") {
             if (Privacy.active(app)) reject("Formularz niedostępny w trybie prywatności.")
-            app.startActivity(Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+            val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
                 .putExtra(CalendarContract.Events.TITLE, label)
                 .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, instant())
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (op != null) return scheduler.form(op) { guard(); app.startActivity(intent) }
+            app.startActivity(intent)
             return "Zatwierdź zapis w kalendarzu."
         }
         val zone = ZoneId.systemDefault().id
         var message = ""
-        scheduler.update { now ->
+        scheduler.update(op, guard) { now ->
             checkAccess(voice)
             fun day() = calendar.day(LocalDate.parse(args.getString("date")), selected)
             fun remove(): Alarm {
@@ -127,6 +146,7 @@ class Agenda(context: Context, private val owner: () -> Boolean, private val clo
                 else -> Unit
             }
         }.also { state ->
+            if (op != null) return state.result(op)
             if (key == "alarm_list") message = state.alarms.sortedWith(compareBy({ it.fired }, { it.due })).take(30)
                 .joinToString("\n") { "${it.id} ${it.description()}" }.ifEmpty { "Brak alarmów." }
         }

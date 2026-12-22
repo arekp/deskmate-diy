@@ -3,6 +3,7 @@ package pl.arekp.deskmate.schedule
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import pl.arekp.deskmate.personal.WriteOperation
 import java.time.Instant
 import java.time.ZoneId
 
@@ -10,6 +11,47 @@ class DeadlinesTest {
     private val zone = "Europe/Warsaw"
     private val start = Clocks(100000, 5000, 1)
     private val alarm = Alarm("test", 110000, zone)
+
+    @Test fun restartBeforeRegistrationKeepsDeadlineAndDoesNotResurrectCancelledTimer() {
+        val args = JSONObject().put("seconds", 10)
+        val op = WriteOperation("one", "set_timer", args)
+        val state = Schedule.read(JSONObject("""{"alarms":[],"selected":[]}"""))
+        val timer = alarm.timer(10, start)
+        state.alarms.add(timer)
+        state.prepare(op, timer)
+        fun restart(s: Schedule) = Schedule.read(JSONObject(s.json().toString()))
+        val pending = restart(state)
+        assertThrows(AgendaError::class.java) { pending.result(op) }
+        val retry = WriteOperation("one", "set_timer", args)
+        assertEquals(timer.due, pending.previous(retry)!!.getLong("due"))
+        val (active, count) = pending.alarms.settle(Clocks(105000, 10000, 1), true)
+        assertEquals(0, count)
+        assertEquals(timer, active.single())
+        pending.registered(active, true)
+        val registered = restart(pending)
+        assertTrue(registered.result(retry).startsWith(timer.id))
+        assertNull(registered.previous(WriteOperation("two", "set_timer", args)))
+        assertThrows(AgendaError::class.java) {
+            registered.previous(WriteOperation("one", "set_timer", JSONObject().put("seconds", 20)))
+        }
+        assertThrows(AgendaError::class.java) {
+            registered.previous(WriteOperation("one", "alarm_snooze", args))
+        }
+        registered.alarms.clear()
+        val deleted = restart(registered)
+        assertEquals(pending.result(op), deleted.result(retry))
+        assertTrue(deleted.alarms.isEmpty())
+    }
+
+    @Test fun ambiguousFormLaunchIsNotConfirmedByAlarmRefresh() {
+        val op = WriteOperation("form", "calendar_add", JSONObject())
+        val state = Schedule()
+        state.prepare(op, null).put("form", true)
+        val retry = Schedule.read(JSONObject(state.json().toString()))
+        retry.registered(emptyList(), true)
+        assertNotNull(retry.previous(op))
+        assertThrows(AgendaError::class.java) { retry.result(op) }
+    }
 
     @Test fun warsawRequiresAnExplicitChoice() {
         assertThrows(AgendaError::class.java) { localInstant("2026-03-29T02:30", zone) }

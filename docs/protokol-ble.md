@@ -33,10 +33,12 @@ Konwencja kierunków: **pan > 0 = w prawo robota**, **tilt > 0 = w górę**.
 | Komunikat | Kiedy |
 |---|---|
 | `TOUCH` | dotknięto czujnika na głowie (robot sam wykonuje też gest `happy`) |
-| `A <pan> <tilt>` | rzeczywista poza głowy (także w trakcie gestów i mikro-ruchów), najwyżej co 50 ms przy ruchu i raz na sekundę w spoczynku. Kamera jedzie razem z głową – aplikacja liczy z tego, gdzie jest twarz w pokoju. Tylko BLE, nie port szeregowy. |
+| `A <pan> <tilt>` | Bieżąca poza wyliczona przez `Motion::current()` i zadawana serwom (bez pomiaru enkoderem). Podczas ruchu najwyżej co 50 ms, przy braku zmian co około sekundę. Aplikacja używa jej do oszacowania kierunku twarzy w pokoju. Tylko BLE. |
 | `OK`, `ERR <opis>`, `S …`, `PONG` | odpowiedzi na komendy |
 
 ## Rozszerzanie
+
+Obecna wersja steruje dwiema osiami. Negocjacja rozszerzeń, OTA i oś ROLL są w [planie](./alfred-orbit.md), nie w bieżącym protokole.
 
 - Nowy gest: dopisz gałąź w `Motion::playGesture()` (firmware) i nazwę w `GESTURES` w `ai/ExpressionTag.kt` oraz w promptcie (aplikacja).
 - Nowa komenda: nowa litera w `handleCommand()`; zachowaj zasadę „komendy częste nie odpowiadają”, żeby nie zapychać łącza.
