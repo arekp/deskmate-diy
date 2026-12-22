@@ -216,8 +216,8 @@ class FaceTracker(
                         box = NormBox(box.left / w, box.top / h, box.right / w, box.bottom / h),
                     )
                 }
-        tasks += detection
             }
+        tasks += detection
 
         if (now - lastLabelAt >= LABEL_EVERY_MS) {
             lastLabelAt = now
