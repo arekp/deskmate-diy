@@ -4,6 +4,9 @@ import android.media.AudioManager
 import android.os.SystemClock
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,6 +104,16 @@ class LiveSession(
         preRoll: suspend () -> List<ByteArray> = { emptyList() },
         greet: String? = null,
         shouldEnd: () -> Boolean = { false },
+    ): Outcome = try {
+        runSession(preRoll, greet, shouldEnd)
+    } finally {
+        close()
+    }
+
+    private suspend fun runSession(
+        preRoll: suspend () -> List<ByteArray>,
+        greet: String?,
+        shouldEnd: () -> Boolean,
     ): Outcome {
         val startedAt = SystemClock.uptimeMillis()
         val open = openAny() ?: return Outcome.Unavailable(closedReason ?: "brak połączenia")
@@ -109,14 +122,12 @@ class LiveSession(
         greet?.let { socket?.send(LiveProtocol.text(it)) }
         mic.onSound = { sendAudio(it) }
         if (!mic.start()) {
-            close()
             return Outcome.Unavailable("mikrofon zajęty")
         }
         listener.onConnected(open, mic.echoCancel)
         lastActivity = SystemClock.uptimeMillis()
         var reason = "?"
-        try {
-            while (true) {
+        while (true) {
                 delay(100)
                 val now = SystemClock.uptimeMillis()
                 val busy = speaker.busy()
@@ -136,28 +147,26 @@ class LiveSession(
                     listener.onInfo("Live: wznawiam połączenie ($why)")
                     if (reopen() == null) { reason = "zerwane połączenie: $why"; break }
                 }
-            }
-        } finally {
-            close()
         }
         return Outcome.Ended(reason)
     }
 
     private fun sendAudio(bytes: ByteArray) {
         val s = socket ?: return
-        if (!ready) return
+        if (!ready || endRequested != null) return
         s.send(LiveProtocol.audio(Base64.encodeToString(bytes, Base64.NO_WRAP)))
     }
 
     private fun close() {
+        endRequested = "zamknięto"
+        ready = false
+        socket?.cancel()
+        socket = null
         mic.onSound = null
         mic.stop()
         toolJobs.values.forEach { it.cancel() }
         toolJobs.clear()
         speaker.endConversation()
-        ready = false
-        socket?.close(1000, null)
-        socket = null
     }
 
     /** Zestawia połączenie z pierwszym działającym modelem; przy wygasłym uchwycie – bez niego. */
@@ -191,6 +200,7 @@ class LiveSession(
         val request = Request.Builder().url(LiveProtocol.URL).header("x-goog-api-key", apiKey).build()
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (endRequested != null) return webSocket.cancel()
                 webSocket.send(LiveProtocol.setup(model, voice, systemPrompt, allTools.map { it.toSpec() }, handle))
             }
 
@@ -205,7 +215,7 @@ class LiveSession(
             }
 
             /** Wiadomość ze starego połączenia (po wznowieniu) – pomijamy. */
-            private fun stale(webSocket: WebSocket) = setupDone.isCompleted && socket != null && webSocket !== socket
+            private fun stale(webSocket: WebSocket) = endRequested != null || (setupDone.isCompleted && webSocket !== socket)
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
@@ -226,15 +236,17 @@ class LiveSession(
             }
         })
         socket = ws
-        val result = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { setupDone.await() }
-            ?: "brak odpowiedzi w ${CONNECT_TIMEOUT_MS / 1000} s".also { closedReason = it; ws.cancel() }
+        // null z setupDone oznacza sukces, nie timeout.
+        val setup = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { Result.success(setupDone.await()) }
+        val result = if (setup != null) setup.getOrThrow() else
+            "brak odpowiedzi w ${CONNECT_TIMEOUT_MS / 1000} s".also { closedReason = it; ws.cancel() }
         if (result != null) socket = null
         return result
     }
 
     private fun handle(ws: WebSocket, text: String, setupDone: CompletableDeferred<String?>) {
         val events = runCatching { LiveProtocol.parse(text) }.getOrElse {
-            DiagLog.w(TAG, "Nieczytelna wiadomość Live: ${text.take(200)}", it)
+            DiagLog.w(TAG, "Nieczytelna wiadomość Live: ${it.javaClass.simpleName}")
             return
         }
         for (e in events) when (e) {
@@ -284,10 +296,12 @@ class LiveSession(
         toolJobs[key] = scope.launch(Dispatchers.IO) {
             val t0 = SystemClock.uptimeMillis()
             val result = runCatching { tool.run(call.args) }.getOrElse {
-                DiagLog.e(TAG, "Narzędzie ${call.name} rzuciło wyjątek", it)
-                ToolResult.text("Błąd narzędzia: ${it.message}", isError = true)
+                if (it is CancellationException) throw it
+                DiagLog.e(TAG, "Narzędzie ${call.name}: ${it.javaClass.simpleName}")
+                ToolResult.text("Błąd narzędzia", isError = true)
             }
-            DiagLog.i(TAG, "Narzędzie ${call.name}(${call.args.toString().take(200)}) → ${if (result.isError) "BŁĄD" else "OK"}: ${result.text.take(300)}")
+            currentCoroutineContext().ensureActive()
+            DiagLog.i(TAG, "Narzędzie ${call.name} → ${if (result.isError) "BŁĄD" else "OK"}")
             // Obrazy (np. zrzut ekranu) najpierw do rozmowy, potem wynik – żeby model miał je przed odpowiedzią
             result.images.forEach { ws.send(LiveProtocol.image(result.text, it.mediaType, it.base64)) }
             ws.send(LiveProtocol.toolResponse(call.id, call.name, result.text, result.isError))

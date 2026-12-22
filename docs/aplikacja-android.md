@@ -1,5 +1,16 @@
 # Oprogramowanie telefonu (aplikacja Android) – jak działa i jak je rozwijać
 
+## Asystent – pierwsze uruchomienie A1–B5
+
+Na ekranie oczu wybierz **Asystent**. Długie przytrzymanie nadal otwiera dotychczasowe ustawienia. **Prywatność** zamyka rozmowę, zatrzymuje odtwarzanie i blokuje kamerę i mikrofon także po restarcie. Wyłącz ją ręcznie. W tym trybie nadal można otworzyć lokalną pamięć i alarmy.
+
+1. **Pamięć i zwyczaje:** na odblokowanym telefonie włącz profil właściciela. Gość nie ma dostępu do pamięci ani agendy. Profil jest wyborem na ekranie, nie osobnym uwierzytelnieniem. Możesz dodać fakty, notatki, hobby i rocznice. Dziennik (30 dni), inicjatywy i przekazywanie wyników modelowi wymagają osobnych zgód. Rozmowa z modelem w chmurze nie jest lokalna. Inicjatywy mogą odczytać treść notatki na głos.
+2. **Alarmy i kalendarz:** włącz powiadomienia. Bez specjalnego dostępu do dokładnych alarmów czas dostarczenia jest przybliżony. Zaznacz kalendarze dostępne na telefonie (również zsynchronizowane z Google). Głosowa obsługa agendy wymaga zgody na dane w chmurze.
+3. **Muzyka i start:** wybierz pliki audio lub zapisz adres HTTPS strumienia. Podczas odtwarzania użyj dotyku zamiast słowa budzącego. Przejście w tło zatrzymuje odtwarzanie. Zwykły telefon po rozruchu może wymagać otwarcia powiadomienia; nie jest to instalacja w trybie kiosku.
+4. **Osoby:** opcjonalnie zaimportuj zaufany model cech twarzy TFLite (FLOAT32, wejście `[1,N,N,3]`, N=96–224, wyjście `[1,D]`, D=64–1024). Nie ma go w APK. Zapisz jeden profil z trzech ujęć. Dopasowanie służy wyłącznie do powitania, nie odblokowuje pamięci. Usuń wzorzec osobno w tej samej zakładce.
+
+Implementacja i kryteria odbioru: [Alfred – zakres Orbit](./alfred-orbit.md).
+
 Aplikacja **DeskMate DIY** zamienia telefon w „mózg” i „twarz” robota. Kod: `android/app/src/main/java/pl/arekp/deskmate/`. Język: Kotlin, interfejs: Jetpack Compose, minimalny Android 8.0 (API 26).
 
 ## 1. Z czym się łączy
@@ -271,7 +282,7 @@ Większość „charakteru” jest w dwóch miejscach:
 |---|---|
 | Słuchanie startuje po spojrzeniu w kamerę, systemowy rozpoznawacz „pika” | wykrywanie głosu (VAD, np. Silero) + ciągły strumień audio |
 | Nie da się przerwać robota w trakcie mówienia | barge-in: nasłuch podczas TTS + `speech.stop()` |
-| Historia rozmowy tylko w pamięci RAM | trwała pamięć (Room/DataStore) z podglądem i „zapomnij” |
+| Historia modelu jest ulotna, opcjonalny dziennik i notatki są szyfrowane w SQLite | sprawdzić retencję, usuwanie i migracje na urządzeniu |
 | Fold8 Ultra rozłożony – możliwy wybór złej kamery przedniej | wybór kamery po `CameraCharacteristics` i stanie zawiasu (Jetpack WindowManager) |
 | Aplikacja nie startuje sama po postawieniu na robocie | usługa pierwszoplanowa + start po połączeniu BLE / ładowaniu |
 | Rozpoznawanie mowy zależy od usługi systemowej (chmura) | lokalny Whisper (whisper.cpp) dla prywatności i trybu offline |

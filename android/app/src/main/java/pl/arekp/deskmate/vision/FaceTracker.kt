@@ -2,7 +2,6 @@ package pl.arekp.deskmate.vision
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
@@ -32,6 +31,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import pl.arekp.deskmate.Privacy
+import pl.arekp.deskmate.people.People
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -76,6 +77,12 @@ class FaceTracker(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
 ) {
+    @Volatile var people: People? = null
+    @Volatile private var generation = 0L
+    @Volatile private var running = false
+    private var cameraProvider: ProcessCameraProvider? = null
+    private fun current(id: Long) = running && generation == id && !Privacy.active(context)
+
     private val _faces = MutableStateFlow(FaceObservation(present = false))
     val faces: StateFlow<FaceObservation> = _faces.asStateFlow()
 
@@ -105,6 +112,7 @@ class FaceTracker(
 
     /** Odczytuje tekst widoczny w kadrze (OCR, alfabet łaciński). Pusty napis, gdy nic nie ma. */
     suspend fun readText(): String {
+        if (!current(generation)) return ""
         val request = CompletableDeferred<String>()
         textRequest = request
         return withTimeoutOrNull(4000) { request.await() } ?: ""
@@ -126,15 +134,28 @@ class FaceTracker(
     }
 
     fun start() {
+        if (executor.isShutdown || Privacy.active(context)) return
+        val id = ++generation
+        running = true
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
-            val provider = providerFuture.get()
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(executor, ::analyze)
+            if (!current(id)) return@addListener
             try {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(executor) { proxy ->
+                    try {
+                        analyze(proxy, id)
+                    } catch (_: RuntimeException) {
+                        proxy.close()
+                        if (current(id)) people?.reset()
+                    }
+                }
                 provider.unbindAll()
+                if (!current(id)) return@addListener
                 // Podgląd (okienko w rogu) korzysta z tej samej kamery – podłączany/odłączany przez setPreviewSurface()
                 provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
             } catch (e: Exception) {
@@ -145,12 +166,18 @@ class FaceTracker(
 
     /** Wstrzymanie (np. na czas ustawień): kamera wyłączona, ML Kit gotowy do [start] ponownie. */
     fun pause() {
-        runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+        running = false
+        generation++
+        people?.reset()
+        textRequest?.complete("")
+        textRequest = null
+        cameraProvider?.unbindAll()
         _faces.value = FaceObservation(present = false)
+        _scene.value = SceneObservation()
     }
 
     fun stop() {
-        runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+        pause()
         detector.close()
         labeler.close()
         poseDetector.close()
@@ -159,7 +186,8 @@ class FaceTracker(
     }
 
     @OptIn(ExperimentalGetImage::class)
-    private fun analyze(proxy: ImageProxy) {
+    private fun analyze(proxy: ImageProxy, id: Long) {
+        if (!current(id)) { proxy.close(); return }
         val media = proxy.image ?: run { proxy.close(); return }
         val rotation = proxy.imageInfo.rotationDegrees
         val input = InputImage.fromMediaImage(media, rotation)
@@ -170,8 +198,9 @@ class FaceTracker(
         val now = SystemClock.uptimeMillis()
         val tasks = mutableListOf<Task<*>>()
 
-        tasks += detector.process(input)
+        val detection = detector.process(input)
             .addOnSuccessListener(results) { faces ->
+                if (!current(id)) return@addOnSuccessListener
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 _faces.value = if (face == null) {
                     FaceObservation(present = false)
@@ -187,11 +216,13 @@ class FaceTracker(
                         box = NormBox(box.left / w, box.top / h, box.right / w, box.bottom / h),
                     )
                 }
+        tasks += detection
             }
 
         if (now - lastLabelAt >= LABEL_EVERY_MS) {
             lastLabelAt = now
             tasks += labeler.process(input).addOnSuccessListener(results) { labels ->
+                if (!current(id)) return@addOnSuccessListener
                 val list = labels.sortedByDescending { it.confidence }.take(MAX_LABELS)
                     .map { SceneLabel(LabelsPl.translate(it.text), it.confidence) }
                 _scene.value = _scene.value.copy(labels = list)
@@ -201,6 +232,7 @@ class FaceTracker(
         if (now - lastPoseAt >= POSE_EVERY_MS) {
             lastPoseAt = now
             tasks += poseDetector.process(input).addOnSuccessListener(results) { pose ->
+                if (!current(id)) return@addOnSuccessListener
                 fun arm(wrist: Int, shoulder: Int): WaveDetector.Arm? {
                     val wr = pose.getPoseLandmark(wrist) ?: return null
                     val sh = pose.getPoseLandmark(shoulder) ?: return null
@@ -222,11 +254,25 @@ class FaceTracker(
         textRequest?.let { request ->
             textRequest = null
             tasks += textRecognizer.process(input)
-                .addOnSuccessListener(results) { request.complete(it.text.trim()) }
+                .addOnSuccessListener(results) { request.complete(if (current(id)) it.text.trim() else "") }
                 .addOnFailureListener(results) { request.complete("") }
         }
 
-        Tasks.whenAllComplete(tasks).addOnCompleteListener(results) { proxy.close() }
+        // Never discard the release callback, even if stop() shut down the analyzer.
+        val release = java.util.concurrent.Executor { command ->
+            try { executor.execute(command) }
+            catch (_: java.util.concurrent.RejectedExecutionException) { proxy.close() }
+        }
+        Tasks.whenAllComplete(tasks).addOnCompleteListener(release) {
+            try {
+                if (current(id)) {
+                    val single = if (detection.isSuccessful) detection.result.singleOrNull() else null
+                    people?.frame(proxy, single) { current(id) }
+                }
+            } finally {
+                proxy.close()
+            }
+        }
     }
 
     private companion object {

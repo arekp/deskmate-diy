@@ -8,6 +8,9 @@ import pl.arekp.deskmate.ai.llm.LlmRouter
 import pl.arekp.deskmate.ai.llm.ProviderException
 import pl.arekp.deskmate.ai.llm.Part
 import pl.arekp.deskmate.ai.llm.Role
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Prowadzi rozmowę: historia + pętla narzędzi. Model wybiera [LlmRouter],
@@ -29,6 +32,7 @@ class Assistant(
 
         try {
             repeat(Config.MAX_TOOL_ROUNDS) {
+                currentCoroutineContext().ensureActive()
                 val routed = router.complete(
                     ChatRequest(Config.systemPrompt(), history.toList(), tools().map { it.toSpec() }, Config.MAX_TOKENS),
                 )
@@ -44,6 +48,9 @@ class Assistant(
             }
             trimHistory()
             return "Za dużo kroków – spróbuj zapytać prościej."
+        } catch (e: CancellationException) {
+            rollbackLastTurn()
+            throw e
         } catch (e: LlmRouter.AllProvidersFailed) {
             DiagLog.e(TAG, e.message ?: "brak odpowiedzi")
             rollbackLastTurn()
@@ -68,13 +75,13 @@ class Assistant(
         val t0 = System.currentTimeMillis()
         val result = runCatching { tool.run(call.args) }
             .getOrElse {
-                DiagLog.e(TAG, "Narzędzie ${call.name} rzuciło wyjątek", it)
-                ToolResult.text("Błąd narzędzia: ${it.message}", isError = true)
+                if (it is CancellationException) throw it
+                DiagLog.e(TAG, "Narzędzie ${call.name}: ${it.javaClass.simpleName}")
+                ToolResult.text("Błąd narzędzia", isError = true)
             }
         DiagLog.i(
             TAG,
-            "Narzędzie ${call.name}(${call.args.toString().take(200)}) → ${if (result.isError) "BŁĄD" else "OK"} " +
-                "${System.currentTimeMillis() - t0} ms: ${result.text.take(300)}",
+            "Narzędzie ${call.name} → ${if (result.isError) "BŁĄD" else "OK"} ${System.currentTimeMillis() - t0} ms",
         )
         return Part.ToolResult(call.id, call.name, result.text, result.images, result.isError)
     }

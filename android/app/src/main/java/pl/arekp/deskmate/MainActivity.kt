@@ -7,6 +7,18 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -37,11 +49,29 @@ import androidx.compose.runtime.mutableIntStateOf
 class MainActivity : ComponentActivity() {
 
     private lateinit var brain: DeskMateBrain
+    private enum class Page(val label: String) {
+        MEMORY("Pamięć i zwyczaje"), TIME("Alarmy i kalendarz"), MUSIC("Muzyka i start"), PEOPLE("Osoby")
+    }
+    private var page by mutableStateOf<Page?>(null)
+    private var showSettings by mutableStateOf(false)
+    private var privateMode by mutableStateOf(false)
+    private var saveError by mutableStateOf(false)
+
+    private fun changePrivacy(enabled: Boolean) {
+        privateMode = true
+        page = null
+        saveError = !Privacy.set(this, enabled)
+        if (enabled) brain.player.stop()
+        brain.stop()
+        if (!saveError) recreate()
+    }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (privateMode) return@registerForActivityResult
             if (result.values.all { it }) {
                 brain.start()
+                if (page != null) brain.pause()
             } else {
                 Toast.makeText(this, "Bez uprawnień do kamery, mikrofonu i Bluetooth robot nie zadziała.", Toast.LENGTH_LONG).show()
             }
@@ -53,14 +83,17 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
 
         Settings(this).let { s -> DiagLog.init(filesDir) { LogShare.secretsOf(s) } }
+        privateMode = Privacy.active(this)
         brain = DeskMateBrain(this)
+        brain.player.onReturnToFace = { page = null; showSettings = false }
         setContent {
             val state by brain.ui.collectAsStateWithLifecycle()
-            var showSettings by remember { mutableStateOf(false) }
             var settingsReload by remember { mutableIntStateOf(0) }
 
             // Ustawienia = robot wstrzymany (oczy zamknięte, bez słuchania i mówienia, kamera wyłączona)
-            LaunchedEffect(showSettings) { if (showSettings) brain.pause() else brain.resume() }
+            LaunchedEffect(showSettings, page, privateMode) {
+                if (privateMode || page != null || showSettings) brain.pause() else brain.resume()
+            }
 
             // Kopia konfiguracji: systemowy wybór pliku (zapis / odczyt)
             val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -90,7 +123,48 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (showSettings) {
+            if (privateMode || page != null) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.padding(12.dp)) {
+                            if (privateMode && page == null) {
+                                Text("Prywatność • kamera i nasłuch zablokowane")
+                                if (saveError) {
+                                    Text("Nie udało się zapisać ustawienia. Blokada może nie przetrwać restartu.")
+                                    Button(onClick = { changePrivacy(true) }) { Text("Ponów zapis blokady") }
+                                }
+                                Button(onClick = { changePrivacy(false) }) { Text("Włącz kamerę i mikrofon") }
+                                if (!saveError) TextButton(onClick = { page = Page.MEMORY }) {
+                                    Text("Lokalna pamięć i alarmy")
+                                }
+                            } else {
+                                BackHandler { page = null }
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    Button(onClick = { page = null }) { Text("Wróć") }
+                                    Page.entries.filter { !privateMode || it == Page.MEMORY || it == Page.TIME }.forEach { item ->
+                                        TextButton(onClick = { page = item }, enabled = page != item) { Text(item.label) }
+                                    }
+                                    if (privateMode) Text("Prywatność aktywna")
+                                    else TextButton(onClick = { changePrivacy(true) }) { Text("Prywatność") }
+                                }
+                                Box(Modifier.fillMaxSize()) {
+                                    when (page) {
+                                        Page.MEMORY -> brain.memory.Panel(brain::forgetContext)
+                                        Page.TIME -> brain.agenda.Panel()
+                                        Page.MUSIC -> brain.player.Panel()
+                                        Page.PEOPLE -> {
+                                            LaunchedEffect(Unit) { brain.pause(); brain.enrollmentCamera(true) }
+                                            DisposableEffect(Unit) { onDispose { brain.enrollmentCamera(false) } }
+                                            brain.people.Panel()
+                                        }
+                                        null -> Unit
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (showSettings) {
                 SettingsScreen(
                     settings = brain.settings,
                     actions = remember {
@@ -127,10 +201,15 @@ class MainActivity : ComponentActivity() {
                         val scene by brain.scene.collectAsStateWithLifecycle()
                         CameraPip(face, scene, brain::attachPreview, Modifier.align(Alignment.TopEnd).padding(12.dp))
                     }
+                    Row(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                        TextButton(onClick = { page = Page.MEMORY }) { Text("Asystent") }
+                        TextButton(onClick = { changePrivacy(true) }) { Text("Prywatność") }
+                    }
                 }
             }
         }
 
+        if (privateMode) return
         val missing = requiredPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -138,6 +217,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    override fun onStart() {
+        super.onStart()
+        if (!privateMode) brain.player.onForeground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!privateMode && !showSettings && page == null) brain.resume()
+    }
+
+    override fun onStop() {
+        brain.player.onBackground()
+        if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
+            brain.pause()
+            brain.memory.guest()
+            brain.forgetContext()
+        }
+        super.onStop()
+    }
 
     override fun onDestroy() {
         brain.stop()
